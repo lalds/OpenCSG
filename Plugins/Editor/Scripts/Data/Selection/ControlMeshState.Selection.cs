@@ -170,6 +170,12 @@ namespace RealtimeCSG
         {
             var indices = new HashSet<short>();
 
+            CollectSelectedPointIndices(indices);
+            return indices;
+        }
+
+        internal void CollectSelectedPointIndices(HashSet<short> indices)
+        {
             indices.Clear();
             for (var p = 0; p < Selection.Points.Length; p++)
             {
@@ -196,8 +202,6 @@ namespace RealtimeCSG
                     indices.Add((short)pointIndices[i]);
                 }
             }
-
-            return indices;
         }
     }
 }

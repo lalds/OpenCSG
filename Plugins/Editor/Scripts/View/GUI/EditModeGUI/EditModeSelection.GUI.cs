@@ -62,9 +62,6 @@ namespace RealtimeCSG
 					EditModeManager.ActiveTool.OnSceneGUI(viewRect);
 				}
 				GUILayout.EndArea();
-
-				if (RealtimeCSG.CSGSettings.EnableRealtimeCSG && !SceneDragToolManager.IsDraggingObjectInScene)
-					SceneViewBottomBarGUI.ShowGUI(sceneView, haveOffset: false);
 			}
 			GUI.skin = originalSkin;
 			Handles.BeginGUI();

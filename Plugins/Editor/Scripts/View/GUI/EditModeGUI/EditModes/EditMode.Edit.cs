@@ -784,8 +784,35 @@ namespace RealtimeCSG
 			return true;
 		}
 
+		// Drag offsets are absolute relative to the current backup.
+		[NonSerialized] private Vector3? _lastDragOffset;
+
+		private bool MoveDraggedPoints()
+		{
+			if (_lastDragOffset.HasValue && _lastDragOffset.Value.Equals(_worldDeltaMovement))
+				return false;
+
+			DoMoveControlPoints(_worldDeltaMovement);
+			_lastDragOffset = _worldDeltaMovement;
+			return true;
+		}
+
+		[NonSerialized] private Vector3[] _dragSnapPoints;
+
+		private Vector3[] DragSnapPoints
+		{
+			get
+			{
+				if (_dragSnapPoints == null)
+					_dragSnapPoints = _brushSelection.GetSelectedWorldPoints(useBackupPoints: true);
+				return _dragSnapPoints;
+			}
+		}
+
 		private void UpdateBackupPoints()
 		{
+			_lastDragOffset = null;
+			_dragSnapPoints = null;
 			for (var t = 0; t < _brushSelection.Brushes.Length; t++)
 			{
 				var workControlMesh = _brushSelection.ControlMeshes[t];
@@ -986,17 +1013,19 @@ namespace RealtimeCSG
 		private void ForceLineUpdate()
 		{
 			var currentMeshGeneration = InternalCSGModelManager.MeshGeneration;
-			var removeKeys = new List<Camera>();
+			List<Camera> removeKeys = null;
 			foreach (var brushOutlineInfo in _brushOutlineInfos)
 			{
 				if (!brushOutlineInfo.Key)
 				{
 					brushOutlineInfo.Value.Destroy();
+					if (removeKeys == null) removeKeys = new List<Camera>();
 					removeKeys.Add(brushOutlineInfo.Key);
 					continue;
 				}
 				brushOutlineInfo.Value.LastLineMeshGeneration = currentMeshGeneration - 1000;
 			}
+			if (removeKeys == null) return;
 			foreach (var key in removeKeys)
 				_brushOutlineInfos.Remove(key);
 		}
@@ -2797,7 +2826,7 @@ namespace RealtimeCSG
                                         {
                                             case SnapMode.GridSnapping:
                                             {
-                                                var worldPoints = _brushSelection.GetSelectedWorldPoints(useBackupPoints: true);
+                                                var worldPoints = DragSnapPoints;
                                                 //for (int i = 0; i < worldPoints.Length; i++)
                                                 //	worldPoints[i] = GeometryUtility.ProjectPointOnPlane(movePlane, worldPoints[i]);// - center));
                                                 _worldDeltaMovement = RealtimeCSG.CSGGrid.SnapDeltaToGrid(camera, _worldDeltaMovement, worldPoints, snapToSelf: true);
@@ -2816,8 +2845,7 @@ namespace RealtimeCSG
                                             }
                                         }
 
-										DoMoveControlPoints(_worldDeltaMovement);
-										CenterPositionHandle();
+										if (!MoveDraggedPoints()) break;
 										CSG_EditorGUIUtility.RepaintAll();
 										break;
 									}
@@ -3041,7 +3069,7 @@ namespace RealtimeCSG
 
 										if (Tools.current == Tool.Move)
 										{
-											DoMoveControlPoints(_worldDeltaMovement);
+											if (!MoveDraggedPoints()) break;
 										}
 										if (Tools.current == Tool.Scale)
 										{
@@ -3251,7 +3279,7 @@ namespace RealtimeCSG
                                         {
                                             case SnapMode.GridSnapping:
                                             {
-                                                var worldPoints = _brushSelection.GetSelectedWorldPoints(useBackupPoints: true);
+                                                var worldPoints = DragSnapPoints;
                                                 if (_movePlaneInNormalDirection && _editMode != EditMode.ScalePolygon)
                                                 {
                                                     var worldLineOrg = _movePolygonOrigin;
@@ -3286,12 +3314,7 @@ namespace RealtimeCSG
                                             }
                                         }
 
-										switch (_editMode)
-										{
-											case EditMode.MovingPolygon: DoMoveControlPoints(_worldDeltaMovement); break;
-										//	case EditMode.ScalePolygon:  DoScaleControlPoints(worldDeltaMovement, meshState.polygonCenterPoints[p]); break;
-										}
-										CenterPositionHandle();
+										if (_editMode == EditMode.MovingPolygon && !MoveDraggedPoints()) break;
 										CSG_EditorGUIUtility.RepaintAll();
 										break;
 									}
@@ -3341,7 +3364,12 @@ namespace RealtimeCSG
 			}
 			finally
 			{ 
-				if (originalEventType == EventType.MouseUp) { _mouseIsDragging = false; }
+				if (originalEventType == EventType.MouseUp)
+				{
+					_mouseIsDragging = false;
+					_lastDragOffset = null;
+					_dragSnapPoints = null;
+				}
 			}
 		}
 

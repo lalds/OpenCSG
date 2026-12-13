@@ -317,6 +317,8 @@ namespace RealtimeCSG
 
 
         #region UpdateSnapSettings
+        static bool snapSettingsResolved;
+
         internal static void UpdateSnapSettings()
         {
             // get our snapping values from the EditorPrefs ...
@@ -324,28 +326,19 @@ namespace RealtimeCSG
             var moveSnapVector  = SnapVector;
             var rotationSnap	= SnapRotation;
 
-            List<System.Type> types = null;
-
-            // ... but unfortunately Unity also caches it internally
-            // and doesn't expose it to us, so we're forced to use reflection ...
-            if (UnitySnapType == null)
+            // Older Unity versions expose SnapSettings internally. Cache missing types too.
+            if (!snapSettingsResolved)
             {
-                var assemblies = System.AppDomain.CurrentDomain.GetAssemblies();
-                types = new List<System.Type>();
-                foreach (var assembly in assemblies)
+                UnitySnapType = typeof(UnityEditor.Editor).Assembly.GetType("UnityEditor.SnapSettings");
+                if (UnitySnapType == null)
                 {
-                    try
+                    foreach (var assembly in System.AppDomain.CurrentDomain.GetAssemblies())
                     {
-                        types.AddRange(assembly.GetTypes());
+                        UnitySnapType = assembly.GetType("UnityEditor.SnapSettings");
+                        if (UnitySnapType != null) break;
                     }
-                    catch { }
                 }
-            }
-
-            if (UnitySnapType == null)
-            {
-                UnitySnapType = types
-                    .FirstOrDefault(t => t.FullName == "UnityEditor.SnapSettings");
+                snapSettingsResolved = true;
                 if (UnitySnapType != null)
                 {
                     UnitySnapTypeMoveProperty   = UnitySnapType.GetProperty("move", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);

@@ -430,25 +430,14 @@ namespace InternalRealtimeCSG
                     continue;
                 }
 
-				foreach (var meshInstance in container.MeshInstances)
-				{
-					if (!meshInstance)
-					{
-                        GameObjectExtensions.TryDestroy(meshInstance.gameObject);
-						return;
-					}
-				}
-
-
+				// Instance validation already runs in UpdateHelperSurfaceVisibility.
 				foreach (var helperSurface in container.HelperSurfaces)
 				{
 					var renderSurfaceType = helperSurface.RenderSurfaceType;
-
-					if (!helperSurface.SharedMesh ||
-						helperSurface.SharedMesh.vertexCount == 0 ||
-						!ShouldRenderHelperSurface(renderSurfaceType))
+					if (!ShouldRenderHelperSurface(renderSurfaceType) ||
+						!helperSurface.SharedMesh || helperSurface.SharedMesh.vertexCount == 0)
 					{
-						if (helperSurface.GameObject)
+						if (helperSurface.GameObject && helperSurface.GameObject.activeSelf)
 							helperSurface.GameObject.SetActive(false);
 						continue;
 					}
@@ -463,7 +452,8 @@ namespace InternalRealtimeCSG
 						helperSurface.HasGeneratedNormals = true;
 					}
 
-					helperSurface.GameObject.SetActive(true);
+					if (!helperSurface.GameObject.activeSelf)
+						helperSurface.GameObject.SetActive(true);
 					/*
 
 					if (!showWireframe)

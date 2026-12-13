@@ -67,42 +67,27 @@ namespace RealtimeCSG
                 mousePressed = false;
             }
 
-            SceneDragToolManager.OnHandleDragAndDrop( sceneView );
-            RectangleSelectionManager.Update( sceneView );
-            EditModeManager.InitSceneGUI( sceneView );
+            // Keep the rect and IMGUI control IDs identical for input and repaint.
+            TooltipUtility.InitToolTip(sceneView);
+            SceneViewBottomBarGUI.ShowGUI(sceneView);
+            Keys.HandleGridShortcut();
+            SceneDragToolManager.OnHandleDragAndDrop(sceneView);
+            RectangleSelectionManager.Update(sceneView);
+            EditModeManager.InitSceneGUI(sceneView);
 
-            if( Event.current.type == EventType.Repaint )
+            if (Event.current.type == EventType.Repaint)
+            {
                 MeshInstanceManager.UpdateHelperSurfaces();
-
-            if( Event.current.type == EventType.Repaint )
-            {
-                SceneToolRenderer.OnPaint( sceneView );
-            }
-            else
-                //if (fallbackGUI)
-            {
-                SceneViewBottomBarGUI.ShowGUI( sceneView );
-                SceneViewInfoGUI.DrawInfoGUI( sceneView );
+                SceneToolRenderer.OnPaint(sceneView);
             }
 
-            EditModeManager.OnSceneGUI( sceneView );
-
-            //if (fallbackGUI)
+            EditModeManager.OnSceneGUI(sceneView);
+            SceneViewInfoGUI.DrawInfoGUI(sceneView);
+            if (!mousePressed)
             {
-                TooltipUtility.InitToolTip( sceneView );
-
-                if( Event.current.type == EventType.Repaint )
-                {
-                    SceneViewBottomBarGUI.ShowGUI( sceneView, false );
-                    SceneViewInfoGUI.DrawInfoGUI( sceneView );
-                }
-
-                if( !mousePressed )
-                {
-                    Handles.BeginGUI();
-                    TooltipUtility.DrawToolTip( getLastRect: false );
-                    Handles.EndGUI();
-                }
+                Handles.BeginGUI();
+                TooltipUtility.DrawToolTip(getLastRect: false);
+                Handles.EndGUI();
             }
 
             if( Event.current.type == EventType.Layout )

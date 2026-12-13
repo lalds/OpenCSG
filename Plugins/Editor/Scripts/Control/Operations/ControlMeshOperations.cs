@@ -10,8 +10,18 @@ namespace InternalRealtimeCSG
 	{
 		public static void TranslateControlPoints(this BrushSelection selection, Vector3 translation)
 		{
+			var selectedIndices = new HashSet<short>();
 			for (var t = 0; t < selection.Brushes.Length; t++)
 			{
+				var targetMeshState     = selection.States[t];
+
+				if (targetMeshState.BackupPoints == null)
+					continue;
+
+				targetMeshState.CollectSelectedPointIndices(selectedIndices);
+				if (selectedIndices.Count == 0)
+					continue;
+
 				var targetControlMesh = selection.BackupControlMeshes[t].Clone();
 				if (!targetControlMesh.Valid)
 					targetControlMesh.Valid = ControlMeshUtility.Validate(targetControlMesh, selection.Shapes[t]);
@@ -20,22 +30,13 @@ namespace InternalRealtimeCSG
 					continue;
 
 				var targetBrush         = selection.Brushes[t];
-				var targetMeshState     = selection.States[t];
-				
-				if (targetMeshState.BackupPoints == null)
-					continue;
-
 				var targetShape         = selection.Shapes[t].Clone();
 				var worldToLocalMatrix  = targetMeshState.BrushTransform.worldToLocalMatrix;
 				var localDeltaMovement  = GridUtility.CleanPosition(worldToLocalMatrix.MultiplyVector(translation));
 
-				var selectedIndices = targetMeshState.GetSelectedPointIndices();
-
-				for (var p = 0; p < targetMeshState.WorldPoints.Length; p++)
+				foreach (var p in selectedIndices)
 				{
-					if (!selectedIndices.Contains((short)p))
-						continue;
-
+					if (p < 0 || p >= targetMeshState.WorldPoints.Length) continue;
 					targetControlMesh.Vertices[p] = GridUtility.CleanPosition(targetMeshState.BackupPoints[p] + localDeltaMovement);
 				}
 
@@ -46,8 +47,18 @@ namespace InternalRealtimeCSG
 
 		public static void TransformControlPoints(this BrushSelection selection, Matrix4x4 transform)
 		{
+			var selectedIndices = new HashSet<short>();
 			for (var t = 0; t < selection.Brushes.Length; t++)
 			{
+				var targetMeshState     = selection.States[t];
+
+				if (targetMeshState.BackupPoints == null)
+					continue;
+
+				targetMeshState.CollectSelectedPointIndices(selectedIndices);
+				if (selectedIndices.Count == 0)
+					continue;
+
 				var targetControlMesh = selection.BackupControlMeshes[t].Clone();
 				if (!targetControlMesh.Valid)
 				   targetControlMesh.Valid = ControlMeshUtility.Validate(targetControlMesh, selection.Shapes[t]);
@@ -56,11 +67,6 @@ namespace InternalRealtimeCSG
 					continue;
 
 				var targetBrush         = selection.Brushes[t];
-				var targetMeshState     = selection.States[t];
-
-				if (targetMeshState.BackupPoints == null)
-					continue;
-
 				var targetShape         = selection.Shapes[t].Clone();
 				var localToWorldMatrix  = targetMeshState.BrushTransform.localToWorldMatrix;
 				var worldToLocalMatrix  = targetMeshState.BrushTransform.worldToLocalMatrix;
@@ -69,11 +75,9 @@ namespace InternalRealtimeCSG
 										  transform *
 										  localToWorldMatrix;
 
-				var selectedIndices = targetMeshState.GetSelectedPointIndices();
-
-				for (var p = 0; p < targetMeshState.BackupPoints.Length; p++)
+				foreach (var p in selectedIndices)
 				{
-					if (!selectedIndices.Contains((short)p))
+					if (p < 0 || p >= targetMeshState.BackupPoints.Length)
 						continue;
 
 					var point = targetMeshState.BackupPoints[p];

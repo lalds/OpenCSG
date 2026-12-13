@@ -17,7 +17,7 @@ namespace RealtimeCSG
         public bool IsKeyPressed()
 		{
 			return (//EditorGUIUtility.editingTextField && 
-					Event.current.keyCode == keyCode && (Event.current.modifiers & ~EventModifiers.FunctionKey) == modifiers);
+					Event.current.keyCode == keyCode && (Event.current.modifiers & ~(EventModifiers.FunctionKey | EventModifiers.CapsLock | EventModifiers.Numeric)) == modifiers);
 		}
 		
 		public override string ToString()

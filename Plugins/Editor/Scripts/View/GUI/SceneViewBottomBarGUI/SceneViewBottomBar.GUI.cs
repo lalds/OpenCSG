@@ -13,7 +13,12 @@ namespace RealtimeCSG
 		static int BottomBarEditorOverlayHash	= "BottomBarEditorOverlay".GetHashCode();
 		static int BottomBarGUIHash				= "BottomBarGUI".GetHashCode();
 
-		public static void ShowGUI(SceneView sceneView, bool haveOffset = true)
+		static GUIContent IconOrText(GUIContent icon, string label)
+		{
+			return icon != null && icon.image ? icon : new GUIContent(label);
+		}
+
+		public static void ShowGUI(SceneView sceneView)
 		{
 			InitStyles();
 			CSG_GUIStyleUtility.InitStyles();
@@ -27,13 +32,8 @@ namespace RealtimeCSG
                 float width  = sceneView.position.width;
                 #endif
                 
-				Rect  bottomBarRect;
-				if (haveOffset)
-				{
-					bottomBarRect = new Rect(0, height - (CSG_GUIStyleUtility.BottomToolBarHeight + 18), 
-											  width, CSG_GUIStyleUtility.BottomToolBarHeight);
-				} else
-					bottomBarRect = new Rect(0, height - (CSG_GUIStyleUtility.BottomToolBarHeight + 1), width, CSG_GUIStyleUtility.BottomToolBarHeight);
+				var bottomBarRect = new Rect(0, height - CSG_GUIStyleUtility.BottomToolBarHeight - 1,
+                                             width, CSG_GUIStyleUtility.BottomToolBarHeight);
 
 				try
 				{ 
@@ -110,10 +110,10 @@ namespace RealtimeCSG
 #region "Grid" button
 				if (showGrid)
 				{
-					showGrid = GUI.Toggle(currentRect, showGrid, skin.gridIconOn, EditorStyles.toolbarButton);
+					showGrid = GUI.Toggle(currentRect, showGrid, IconOrText(skin.gridIconOn, "G"), EditorStyles.toolbarButton);
 				} else
 				{
-					showGrid = GUI.Toggle(currentRect, showGrid, skin.gridIcon,   EditorStyles.toolbarButton);
+					showGrid = GUI.Toggle(currentRect, showGrid, IconOrText(skin.gridIcon, "G"),   EditorStyles.toolbarButton);
 				}
 				//(x:6.00, y:0.00, width:27.00, height:18.00)
 				TooltipUtility.SetToolTip(showGridTooltip, currentRect);
@@ -194,7 +194,7 @@ namespace RealtimeCSG
                 {
                     case SnapMode.GridSnapping:
                     {
-                        var newValue = GUI.Toggle(currentRect, snapMode == SnapMode.GridSnapping, CSG_GUIStyleUtility.Skin.gridSnapIconOn, EditorStyles.toolbarButton);
+                        var newValue = GUI.Toggle(currentRect, snapMode == SnapMode.GridSnapping, IconOrText(CSG_GUIStyleUtility.Skin.gridSnapIconOn, "Gr"), EditorStyles.toolbarButton);
                         if (GUI.changed)
                         {
                             snapMode = newValue ? SnapMode.GridSnapping : SnapMode.RelativeSnapping;
@@ -205,7 +205,7 @@ namespace RealtimeCSG
                     }
                     case SnapMode.RelativeSnapping:
                     {
-                        var newValue = GUI.Toggle(currentRect, snapMode == SnapMode.RelativeSnapping, CSG_GUIStyleUtility.Skin.relSnapIconOn, EditorStyles.toolbarButton);
+                        var newValue = GUI.Toggle(currentRect, snapMode == SnapMode.RelativeSnapping, IconOrText(CSG_GUIStyleUtility.Skin.relSnapIconOn, "Rel"), EditorStyles.toolbarButton);
                         if (GUI.changed)
                         {
                             snapMode = newValue ? SnapMode.RelativeSnapping : SnapMode.None;
@@ -217,7 +217,7 @@ namespace RealtimeCSG
                     default:
                     case SnapMode.None:
                     {
-                        var newValue = GUI.Toggle(currentRect, snapMode != SnapMode.None, CSG_GUIStyleUtility.Skin.noSnapIconOn, EditorStyles.toolbarButton);
+                        var newValue = GUI.Toggle(currentRect, snapMode != SnapMode.None, IconOrText(CSG_GUIStyleUtility.Skin.noSnapIconOn, "Off"), EditorStyles.toolbarButton);
                         if (GUI.changed)
                         {
                             snapMode = newValue ? SnapMode.GridSnapping : SnapMode.None;
@@ -236,6 +236,7 @@ namespace RealtimeCSG
 				if (snapMode != SnapMode.None)
 				{
 #region "Position" label
+					GUI.changed = false;
 					if (viewWidth >= 500)
 					{ 
 						if (viewWidth >= 865)
@@ -271,6 +272,7 @@ namespace RealtimeCSG
 					layoutX += 2;
 
 #region "Position" field
+					modified |= GUI.changed;
 					if (uniformGrid || viewWidth < 515)
 					{
 						EditorGUI.showMixedValue = !(moveSnapVector.x == moveSnapVector.y && moveSnapVector.x == moveSnapVector.z);
@@ -360,7 +362,7 @@ namespace RealtimeCSG
 						currentRect.x		= layoutX;
 						layoutX += currentRect.width;
 
-						if (GUI.Button(currentRect, positionPlusLabel,  EditorStyles.miniButtonLeft))  { GridUtility.DoubleGridSize(); moveSnapVector = RealtimeCSG.CSGSettings.SnapVector; }
+						if (GUI.Button(currentRect, positionPlusLabel,  EditorStyles.miniButtonLeft))  { moveSnapVector *= 2.0f; modified = true; }
 						//(x:410.00, y:2.00, width:19.00, height:15.00)
 						TooltipUtility.SetToolTip(positionPlusTooltip, currentRect);
 
@@ -371,7 +373,7 @@ namespace RealtimeCSG
 						currentRect.x		= layoutX;
 						layoutX += currentRect.width;
 
-						if (GUI.Button(currentRect, positionMinusLabel, EditorStyles.miniButtonRight)) { GridUtility.HalfGridSize(); moveSnapVector = RealtimeCSG.CSGSettings.SnapVector; }
+						if (GUI.Button(currentRect, positionMinusLabel, EditorStyles.miniButtonRight)) { moveSnapVector *= 0.5f; modified = true; }
 						//(x:429.00, y:2.00, width:17.00, height:15.00)
 						TooltipUtility.SetToolTip(positionMinnusTooltip, currentRect);
 					}
@@ -590,7 +592,7 @@ namespace RealtimeCSG
 			layoutX -= currentRect.width;
 			currentRect.x		= layoutX;
 
-			if (GUI.Button(currentRect, CSG_GUIStyleUtility.Skin.rebuildIcon, EditorStyles.toolbarButton))
+			if (GUI.Button(currentRect, IconOrText(CSG_GUIStyleUtility.Skin.rebuildIcon, "R"), EditorStyles.toolbarButton))
 			{
 				Debug.Log("Starting complete rebuild");
 
@@ -681,11 +683,11 @@ namespace RealtimeCSG
 
 			if (showWireframe)
 			{
-				showWireframe = GUI.Toggle(currentRect, showWireframe, CSG_GUIStyleUtility.Skin.wireframe, EditorStyles.toolbarButton);
+				showWireframe = GUI.Toggle(currentRect, showWireframe, IconOrText(CSG_GUIStyleUtility.Skin.wireframe, "W"), EditorStyles.toolbarButton);
 				//(x:1237.00, y:0.00, width:26.00, height:18.00)
 			} else
 			{
-				showWireframe = GUI.Toggle(currentRect, showWireframe, CSG_GUIStyleUtility.Skin.wireframeOn, EditorStyles.toolbarButton);
+				showWireframe = GUI.Toggle(currentRect, showWireframe, IconOrText(CSG_GUIStyleUtility.Skin.wireframeOn, "W"), EditorStyles.toolbarButton);
 				//(x:1237.00, y:0.00, width:26.00, height:18.00)
 			}
 			TooltipUtility.SetToolTip(showWireframeTooltip, currentRect);

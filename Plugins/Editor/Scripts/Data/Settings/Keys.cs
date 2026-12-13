@@ -143,12 +143,32 @@ namespace RealtimeCSG
 			if (Keys.UnHideAllObjectsKey				.IsKeyPressed() && tool.UsesUnitySelection) { return true; }
 			if (Keys.CancelActionKey					.IsKeyPressed()) { return true; }
 
-			if (Keys.HalfGridSizeKey			.IsKeyPressed()) { return true; }
-			if (Keys.DoubleGridSizeKey			.IsKeyPressed()) { return true; }
-			if (Keys.ToggleShowGridKey			.IsKeyPressed()) { return true; }
-			if (Keys.ToggleSnappingKey			.IsKeyPressed()) { return true; }
 			
 			return false;
+		}
+
+		// Handle grid commands before individual tools consume keyboard events.
+		internal static void HandleGridShortcut()
+		{
+			var e = Event.current;
+			if (EditorGUIUtility.editingTextField || EditorApplication.isPlayingOrWillChangePlaymode ||
+			    (e.type != EventType.KeyDown && e.type != EventType.KeyUp))
+				return;
+
+			Action command;
+			if (HalfGridSizeKey.IsKeyPressed()) command = GridUtility.HalfGridSize;
+			else if (DoubleGridSizeKey.IsKeyPressed()) command = GridUtility.DoubleGridSize;
+			else if (ToggleShowGridKey.IsKeyPressed()) command = GridUtility.ToggleShowGrid;
+			else if (ToggleSnappingKey.IsKeyPressed()) command = GridUtility.ToggleSnapToGrid;
+			else return;
+
+			if (e.type == EventType.KeyDown)
+			{
+				command();
+				CSGSettings.UpdateSnapSettings();
+				SceneView.RepaintAll();
+			}
+			e.Use();
 		}
 
 		public static bool HandleSceneKeyDown(IEditMode tool, bool checkForTextEditing = true)
@@ -169,10 +189,6 @@ namespace RealtimeCSG
 			if (Keys.UnHideAllObjectsKey				.IsKeyPressed() && tool.UsesUnitySelection) { return true; }
 			if (Keys.CancelActionKey					.IsKeyPressed()) { return true; }
 
-			if (Keys.HalfGridSizeKey			.IsKeyPressed()) { return true; }
-			if (Keys.DoubleGridSizeKey			.IsKeyPressed()) { return true; }
-			if (Keys.ToggleShowGridKey			.IsKeyPressed()) { return true; }
-			if (Keys.ToggleSnappingKey			.IsKeyPressed()) { return true; }
 			return false;
 		}
 
@@ -194,10 +210,6 @@ namespace RealtimeCSG
 			if (Keys.UnHideAllObjectsKey				.IsKeyPressed() && tool.UsesUnitySelection) { SelectionUtility.UnHideAll(); return true; }
 			if (Keys.CancelActionKey					.IsKeyPressed()) { SelectionUtility.DeselectAll(); return true; }
 
-			if (Keys.HalfGridSizeKey	.IsKeyPressed()) { GridUtility.HalfGridSize(); return true; }
-			if (Keys.DoubleGridSizeKey	.IsKeyPressed()) { GridUtility.DoubleGridSize(); return true; }
-			if (Keys.ToggleShowGridKey	.IsKeyPressed()) { GridUtility.ToggleShowGrid(); return true; }
-			if (Keys.ToggleSnappingKey	.IsKeyPressed()) { GridUtility.ToggleSnapToGrid(); return true; }
 			return false;
 		}
 	}
