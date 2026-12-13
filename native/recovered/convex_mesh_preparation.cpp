@@ -6,6 +6,7 @@
 #include <set>
 #include <stdexcept>
 #include <utility>
+#include <cstring>
 
 namespace realtimecsg::recovered {
 namespace {
@@ -41,8 +42,20 @@ struct ContextStorage {
         view{{boundary.data(),0,tc},{removed.data(),0,tc},{incident.data(),0,tc},
              {removedVertices.data(),0,vc},{polygon.data(),0,vc},{normals.data(),0,vc}} {}
 };
-PreparedConvexBrush prepare(const ConvexMeshInput* inputs, int count, int index,
-                           const std::vector<BrushEdgeBounds>& boxes, int foreignPlaneCapacity) {
+bool nearby(const BrushEdgeBounds& a,const BrushEdgeBounds& b) {
+    // FindBrushEdges accepts endpoints within 1e-4 of the foreign bounds.
+    // Keep contacts and near contacts; exclude only pairs that cannot supply
+    // even one accepted endpoint. Use double differences to avoid rounding in
+    // the broad phase being stricter than the recovered float predicate.
+    constexpr double margin=1.0000001e-4;
+    return !(double(a.minX)-b.maxX>margin || double(b.minX)-a.maxX>margin
+        || double(a.minY)-b.maxY>margin || double(b.minY)-a.maxY>margin
+        || double(a.minZ)-b.maxZ>margin || double(b.minZ)-a.maxZ>margin);
+}
+PreparedConvexBrush prepare(const ConvexMeshInput* inputs, int index,
+                           const std::vector<BrushEdgeBounds>& boxes,const std::vector<int>& neighbors,
+                           int foreignPlaneCapacity,ConvexPreparationCache* cache,
+                           std::vector<std::byte>& optimizationKey) {
     const auto& input=inputs[index]; const auto& source=*input.brush;
     auto polygons=copy(source.polygons,source.polygonCount);
     auto edges=copy(source.edges,source.edgeCount);
@@ -55,18 +68,43 @@ PreparedConvexBrush prepare(const ConvexMeshInput* inputs, int count, int index,
     for (auto& link:links) link.unidentified_04=-1;
     std::vector<std::vector<BrushTriangleEdge>> refs(static_cast<std::size_t>(source.edgeCount));
     std::vector<BrushEdgeGroupView> groups(refs.size());
-    for (std::size_t g=0;g<groups.size();++g) {
-        refs[g].resize(static_cast<std::size_t>(std::max(foreignPlaneCapacity,1)));
-        groups[g]={refs[g].data(),0,foreignPlaneCapacity,0,0,{}};
-    }
     const BrushSpaceTransform identity{{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1}};
+    auto checkedVertex=[&](int index) {
+        if(index<0 || index>=brush.vertexCount) throw std::invalid_argument("Invalid preparation vertex");
+        return vertices[index];
+    };
     int groupCount=0;
     for (int p=0;p<brush.polygonCount;++p) {
         const int surface=polygons[p].surfaceIndex;
-        for (int b=0;b<count;++b) if (b!=index)
-            for (int f=0;f<inputs[b].planeCount;++f)
+        const auto& polygon=polygons[p];
+        if (polygon.edgeCount==0) continue;
+        int edge=polygon.firstEdge;
+        if (edge<0 || edge>=brush.edgeCount) throw std::invalid_argument("Invalid preparation polygon edge");
+        const auto first=checkedVertex(edges[edge].vertexIndex);
+        BrushEdgeBounds polygonBounds{first.x,first.x,first.y,first.y,first.z,first.z};
+        for (int c=0;c<polygon.edgeCount;++c) {
+            if (edge<0 || edge>=brush.edgeCount) throw std::invalid_argument("Invalid preparation polygon loop");
+            const auto v=checkedVertex(edges[edge].vertexIndex);
+            polygonBounds.minX=std::min(polygonBounds.minX,v.x); polygonBounds.maxX=std::max(polygonBounds.maxX,v.x);
+            polygonBounds.minY=std::min(polygonBounds.minY,v.y); polygonBounds.maxY=std::max(polygonBounds.maxY,v.y);
+            polygonBounds.minZ=std::min(polygonBounds.minZ,v.z); polygonBounds.maxZ=std::max(polygonBounds.maxZ,v.z);
+            edge=edges[edge].nextEdge;
+        }
+        for (const int b:neighbors) {
+            if (!nearby(polygonBounds,boxes[b])) continue;
+            for (int f=0;f<inputs[b].planeCount;++f) {
+                // One call can create at most one group per polygon edge.
+                // Reuse unused slots; do not allocate refs for every scratch
+                // edge before knowing whether it can ever supply a group.
+                const int slots=std::min(polygon.edgeCount,source.edgeCount-groupCount);
+                for (int g=groupCount;g<groupCount+slots;++g) if (refs[g].empty()) {
+                    refs[g].resize(static_cast<std::size_t>(foreignPlaneCapacity));
+                    groups[g]={refs[g].data(),0,foreignPlaneCapacity,0,0,{}};
+                }
                 findBrushEdges(brush,p,input.surfaces->planes[surface],inputs[b].surfaces->planes,inputs[b].planeCount,
                     boxes[b],identity,inputs[b].brushIndex,f,groups.data(),groupCount,source.edgeCount);
+            }
+        }
     }
     groups.resize(static_cast<std::size_t>(groupCount));
     // Merges can append all other groups' refs into one root. Reserving the
@@ -77,6 +115,29 @@ PreparedConvexBrush prepare(const ConvexMeshInput* inputs, int count, int index,
     for (int g=0;g<groupCount;++g) {
         refs[g].resize(static_cast<std::size_t>(std::max(refCapacity,1)));
         groups[g].surfaceRefs=refs[g].data(); groups[g].surfaceRefCapacity=refCapacity;
+    }
+    if (cache) {
+        // Neighbor bounds/planes may change without changing any discovered
+        // source group. Compare the exact inputs of Create/Optimize after
+        // discovery before repeating those expensive passes.
+        auto append=[&](const auto* data,std::size_t count) {
+            if (!count) return;
+            const auto old=optimizationKey.size();optimizationKey.resize(old+count*sizeof(*data));
+            std::memcpy(optimizationKey.data()+old,data,count*sizeof(*data));
+        };
+        const int sizes[]={brush.polygonCount,brush.edgeCount,brush.vertexCount,input.planeCount,groupCount};
+        append(sizes,5);append(polygons.data(),polygons.size());append(edges.data(),edges.size());
+        append(links.data(),links.size());append(vertices.data(),vertices.size());
+        append(input.surfaces->planes,input.planeCount);
+        for(const auto& group:groups) {
+            const int descriptor[]={group.surfaceRefCount,group.surfaceA,group.surfaceB};
+            append(descriptor,3);append(&group.line,1);append(group.surfaceRefs,group.surfaceRefCount);
+        }
+        const auto previous=cache->entries.find(input.brushIndex);
+        if(previous!=cache->entries.end() && previous->second.optimizationKey==optimizationKey) {
+            ++cache->optimizationHits;
+            return previous->second.result;
+        }
     }
     auto mesh=triangulateConvexBrush(brush,*input.surfaces,input.planeCount);
     const int initialTC=bounded(mesh.triangles.size()), initialVC=bounded(mesh.vertices.size());
@@ -109,9 +170,12 @@ PreparedConvexBrush prepare(const ConvexMeshInput* inputs, int count, int index,
     return result;
 }
 }
-std::vector<PreparedConvexBrush> prepareConvexMeshes(const ConvexMeshInput* inputs, int count) {
+std::vector<PreparedConvexBrush> prepareConvexMeshes(const ConvexMeshInput* inputs,int count) {
+    return prepareConvexMeshes(inputs,count,nullptr);
+}
+std::vector<PreparedConvexBrush> prepareConvexMeshes(const ConvexMeshInput* inputs,int count,ConvexPreparationCache* cache) {
     if (count<0 || (count && !inputs)) throw std::invalid_argument("Invalid convex preparation inputs");
-    std::set<int> ids; std::size_t totalPlanes=0;
+    std::set<int> ids;
     std::vector<BrushEdgeBounds> boxes; boxes.reserve(static_cast<std::size_t>(count));
     for (int b=0;b<count;++b) {
         const auto& in=inputs[b];
@@ -120,6 +184,7 @@ std::vector<PreparedConvexBrush> prepareConvexMeshes(const ConvexMeshInput* inpu
         const auto& m=*in.brush;
         if (m.polygonCount<=0 || m.polygonCount>m.polygonCapacity || !m.polygons
             || m.edgeCount<0 || std::int64_t(m.edgeCount)>std::int64_t(m.edgeChunkCapacity)*4
+            || (m.edgeCount && (!m.edges || !m.edgeLinks))
             || m.vertexCount<0 || m.vertexCount>m.vertexCapacity)
             throw std::invalid_argument("Invalid convex preparation mesh sizes");
         for (int p=0;p<m.polygonCount;++p) if (m.polygons[p].surfaceIndex<0 || m.polygons[p].surfaceIndex>=in.planeCount
@@ -131,11 +196,62 @@ std::vector<PreparedConvexBrush> prepareConvexMeshes(const ConvexMeshInput* inpu
             if (!std::isfinite(square) || !std::isfinite(plane.distance) || std::abs(square-1.f)>1e-4f)
                 throw std::invalid_argument("Convex preparation requires finite unit planes");
         }
-        totalPlanes+=static_cast<std::size_t>(in.planeCount); bounded(totalPlanes);
         boxes.push_back(bounds(m));
     }
+    if(cache) {
+        cache->hits=cache->misses=cache->optimizationHits=0;
+        for(auto it=cache->entries.begin();it!=cache->entries.end();) {
+            if(!ids.count(it->first)) { cache->bytes-=it->second.bytes; it=cache->entries.erase(it); }
+            else ++it;
+        }
+    }
     std::vector<PreparedConvexBrush> result; result.reserve(static_cast<std::size_t>(count));
-    for (int b=0;b<count;++b) result.push_back(prepare(inputs,count,b,boxes,bounded(totalPlanes-inputs[b].planeCount)));
+    for (int b=0;b<count;++b) {
+        std::vector<int> neighbors;
+        std::uint64_t planes=0;
+        for (int c=0;c<count;++c) if (c!=b && nearby(boxes[b],boxes[c])) {
+            neighbors.push_back(c); planes+=inputs[c].planeCount;
+        }
+        // Reference storage is bounded by possible neighbors, not the total
+        // number of surfaces in the map, for every edge slot of every brush.
+        std::vector<std::byte> key;
+        if(cache) {
+            auto append=[&](const auto* data,std::size_t size) {
+                const auto old=key.size(); key.resize(old+size*sizeof(*data));
+                if(size)std::memcpy(key.data()+old,data,size*sizeof(*data));
+            };
+            const auto& m=*inputs[b].brush;
+            const int sizes[]={m.polygonCount,m.edgeCount,m.vertexCount,inputs[b].planeCount,inputs[b].brushIndex};
+            append(sizes,5);append(m.polygons,m.polygonCount);append(m.edges,m.edgeCount);
+            append(m.edgeLinks,m.edgeCount);append(m.vertices,m.vertexCount);
+            append(inputs[b].surfaces->planes,inputs[b].planeCount);
+            for(int n:neighbors) {
+                const int descriptor[]={inputs[n].brushIndex,inputs[n].planeCount};
+                append(descriptor,2);append(&boxes[n],1);append(inputs[n].surfaces->planes,inputs[n].planeCount);
+            }
+            auto it=cache->entries.find(inputs[b].brushIndex);
+            if(it!=cache->entries.end() && it->second.key==key) {
+                result.push_back(it->second.result);++cache->hits;continue;
+            }
+            ++cache->misses;
+        }
+        std::vector<std::byte> optimizationKey;
+        result.push_back(prepare(inputs,b,boxes,neighbors,bounded(planes),cache,optimizationKey));
+        if(cache) {
+            const auto& value=result.back();
+            std::size_t bytes=key.capacity()+optimizationKey.capacity()+value.mesh.triangles.size()*sizeof(TriangleRecord)
+                +value.mesh.vertices.size()*sizeof(TriangleVertexRecord)+value.edgeGroups.size()*sizeof(PreparedBrushEdgeGroup);
+            for(const auto& group:value.edgeGroups)bytes+=group.surfaceRefs.size()*sizeof(BrushTriangleEdge)
+                +group.triangleEdges.size()*sizeof(std::uint32_t)+group.connections.size()*sizeof(BrushTriangleEdge);
+            auto old=cache->entries.find(inputs[b].brushIndex);
+            if(old!=cache->entries.end()){cache->bytes-=old->second.bytes;cache->entries.erase(old);}
+            if(bytes<=cache->budget) {
+                if(bytes>cache->budget-cache->bytes){cache->entries.clear();cache->bytes=0;}
+                cache->entries.emplace(inputs[b].brushIndex,ConvexPreparationCache::Entry{std::move(key),value,bytes,std::move(optimizationKey)});
+                cache->bytes+=bytes;
+            }
+        }
+    }
     return result;
 }
 }

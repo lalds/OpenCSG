@@ -162,6 +162,33 @@ void chain() {
         }
     }
 }
+void cachedComponents() {
+    Body a,b,c;b.cut(0,.5f);b.cut(1,1.5f);b.cut(2,1.f);
+    auto x=a.prepared(11,{89,105}),y=b.prepared(89,{11}),z=c.prepared(105,{11});
+    for (auto& g:z.edgeGroups) g.line.origin={10,20,30};
+    SurfaceView surfaces{};surfaces.planes=a.planes.data();
+    ConvexGapInput inputs[]={{&x,&surfaces,4},{&y,&surfaces,4},{&z,&surfaces,4}};
+    ConvexPreparationCache cache;
+    auto compare=[&]() {
+        const auto expected=repairConvexGaps(inputs,3,3),actual=repairConvexGaps(inputs,3,3,&cache);
+        require(expected.splitCount==actual.splitCount && expected.brushes.size()==actual.brushes.size(),
+            "Cached gap result counts differ");
+        for (std::size_t b=0;b<expected.brushes.size();++b)
+            require(snapshot(expected.brushes[b])==snapshot(actual.brushes[b]),"Cached gap topology differs");
+        require(cache.gapBytes<=cache.gapBudget,"Gap component cache exceeds budget");
+    };
+    compare();compare();require(cache.gapReusedBrushes==3,"Static gap components were rebuilt");
+    z=c.prepared(105,{11});compare(); // An unmatched line forms a new connection.
+    compare();require(cache.gapHits==1 && cache.gapReusedBrushes==3,"Connected gap chain was not cached");
+    std::swap(inputs[0],inputs[2]);compare(); // Input order must preserve sparse IDs/output order.
+    bool failed=false;
+    try { repairConvexGaps(inputs,3,0,&cache); } catch(const std::length_error&) {failed=true;}
+    require(failed,"Gap cache ignored a reduced split budget");
+    z.mesh.triangles[0].twins[0]=kInvalidTriangleEdge;failed=false;
+    try { repairConvexGaps(inputs,3,3,&cache); } catch(const std::invalid_argument&) {failed=true;}
+    require(failed,"Gap cache bypassed topology validation");
+}
+
 void filtersAndErrors() {
     Body a,b; auto x=a.prepared(7,{99}),y=b.prepared(99,{7}); SurfaceView s{}; s.planes=a.planes.data();
     ConvexGapInput inputs[]={{&x,&s,4},{&y,&s,4}};
@@ -198,7 +225,7 @@ void filtersAndErrors() {
 }
 }
 int main() {
-    try { pairAndBudget(); chain(); filtersAndErrors(); }
+    try { pairAndBudget(); chain(); cachedComponents(); filtersAndErrors(); }
     catch (const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
     std::cout<<"Foreign gap resolution, sparse IDs, endpoint propagation, volume, refreshed handles and atomic errors passed\n";
 }

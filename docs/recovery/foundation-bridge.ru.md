@@ -1,5 +1,9 @@
 # Адаптер исходного Foundation BrushMesh
 
+Исторический этап отдельного managed-моста. Сейчас основной frontend использует
+совместимый native ABI из [native-api](../native-api.ru.md); ограничения этого
+адаптера (в частности отказ smoothing) не следует переносить на все пути без проверки.
+
 2026-10-18. Добавлен `native/managed/RecoveryFoundationBridge.cs`: существующий
 `RealtimeCSG.Foundation.BrushMesh` преобразуется в вход нового scene bridge.
 Это подключение формата данных, не подмена оригинальных Foundation exports

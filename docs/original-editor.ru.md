@@ -1,14 +1,19 @@
 # Исходный C# редактор с открытым Linux backend
 
+Общий индекс — [README.md](README.md), актуальная матрица — [status.ru.md](status.ru.md).
+Подробные команды воспроизведения — [development.ru.md](development.ru.md);
+инструменты и общий проект двух ОС — [editor-guide](editor-guide.ru.md)
+и [team-workflow](team-workflow.ru.md).
+
 Подключён оригинальный интерфейс RealtimeCSG к новой библиотеке
 `libRealtimeCSG[1_559].so`. Это следующий alpha-этап после отдельного box-прототипа:
 используются настоящие CSGModel, CSGBrush, ControlMesh и окно Realtime-CSG.
 
 ## Открыть и редактировать
 
-1. В Unity Hub добавить проект `artifacts/OriginalEditor-Fixed` и открыть в Unity
+1. В Unity Hub добавить проект `artifacts/OriginalEditor-Capacity` и открыть в Unity
    **2022.3.62f3 на Linux x86_64**.
-2. Открыть `Assets/OpenEditorOutput/OriginalEditor.unity` (точный путь также в
+2. Открыть `Assets/OpenEditorOutput 1/OriginalEditor.unity` (точный путь также в
    `OriginalEditorScene.txt` в корне подготовленного проекта).
 3. Выбрать `Solid` в Hierarchy.
 4. Открыть `Tools > OpenCSG > Open CSG editor`.
@@ -78,7 +83,7 @@ P/Invoke bool; VertexChannelFlags соответствует исходному 
 ## Что проверено
 
 На Unity 2022.3.62f3 Linux выполнен полный импорт исходных Plugins, открытие
-исходного окна и 124 проверки, включая:
+исходного окна и 134 проверки, включая:
 
 - создание/регистрация настоящих CSGModel и CSGBrush через BrushFactory;
 - исходный update manager создаёт меши; Foundation выдача даёт объём 6;
@@ -90,8 +95,8 @@ P/Invoke bool; VertexChannelFlags соответствует исходному 
 - сохранение сцены и экспорт полного Unity package.
 
 Отдельный ReloadSmoke проверяет восстановление сцены в новом процессе Unity.
-Последняя проверка в `artifacts/OriginalEditor-Fixed/OriginalEditorReport.json`:
-124 условия, включая штатный Generate Box, изменение высоты, Undo/Redo, Cancel,
+Последняя проверка в `artifacts/OriginalEditor-Capacity/OriginalEditorReport.json`:
+134 условия, включая штатный Generate Box, изменение высоты, Undo/Redo, Cancel,
 операции с пустыми группами и наличие шейдеров/текстур четырёх штатных материалов.
 Проверен цилиндр с 16 сторонами: один brush, две целые крышки с центром на оси
 или два веера с осевыми вершинами (по CircleSingleSurfaceEnds), объём и Cancel.
@@ -161,3 +166,9 @@ python3 tools/prepare_original_editor.py \
 В новый проект добавляются только локальные встроенные modules Unity: IMGUI,
 UI/UIElements, Physics и прочие необходимые редактору модули. Из внешних
 package registries зависимости не скачиваются.
+
+Проверка переполнения: 13 простых brushes, перемещение и добавление куба
+теперь строятся с адаптивным рабочим массивом. Куб отдельно отрисован с текстурой;
+изображение — artifacts/OriginalEditor-Capacity/ClippingCapacityRender.png,
+лог — artifacts/original-editor-capacity.log. Старый Fixed-проект не обновляется
+автоматически; для новой установки используйте последний пакет или пересборку.

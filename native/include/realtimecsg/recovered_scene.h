@@ -59,6 +59,11 @@ ExportedScene exportPreparedScene(const SceneExportInput*,std::int32_t count);
 // capacities. Closed convex input, contiguous polygon edge spans and one input
 // per brush tree node. Input data is borrowed only during this call.
 ExportedScene buildConvexScene(const SceneBuildInput&);
+ExportedScene buildConvexScene(const SceneBuildInput&,ConvexPreparationCache*);
+// Plugin-only adaptive scratch: maxBrush* are per-brush hard ceilings. Grow
+// only the brush whose clipping exhausts capacity, within a shared byte budget.
+// The fixed-capacity build and public scene C ABI keep their original contract.
+ExportedScene buildConvexSceneAdaptive(const SceneBuildInput&,ConvexPreparationCache*,std::uint64_t scratchBudget);
 }
 extern "C" {
 std::uint32_t rcsg_recovered_scene_abi_version();

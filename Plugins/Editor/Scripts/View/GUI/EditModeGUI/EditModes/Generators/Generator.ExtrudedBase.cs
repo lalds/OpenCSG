@@ -366,18 +366,12 @@ namespace RealtimeCSG
 				}
 			}
 
-			try
-			{
-				InternalCSGModelManager.skipCheckForChanges = true;
-                if (registerUndo)
-                    EditorUtility.SetDirty(this);
-				//CSGModelManager.External.SetDirty(parentModel.modelNodeID); 
-				InternalCSGModelManager.CheckForChanges(forceHierarchyUpdate: modifiedHierarchy);
-			}
-			finally
-			{
-				InternalCSGModelManager.skipCheckForChanges = false;
-			}
+			if (registerUndo)
+				EditorUtility.SetDirty(this);
+			// Publish transforms and control meshes together before refreshing the
+			// preview. Suppressing this check builds once with the old transform,
+			// then the editor's next update builds the entire model again.
+			InternalCSGModelManager.CheckForChanges(forceHierarchyUpdate: modifiedHierarchy);
 
 			if (shapeEdges != null && smearTextures)
 			{
@@ -796,8 +790,6 @@ namespace RealtimeCSG
 							break;
 						if (GUIUtility.hotControl == extrusionPoints[p].ID)// && Event.current.button == 0)
 						{
-							if (!undoReconciliation)
-								Undo.RecordObject(this, "Extrude shape");
 							heightPosition += Event.current.delta;
 							Vector3 worldPosition = GetHeightHandlePosition(sceneView, extrusionPoints[p].Position) - heightHandleOffset;
 							if (float.IsInfinity(worldPosition.x) || float.IsNaN(worldPosition.x) ||
@@ -815,7 +807,16 @@ namespace RealtimeCSG
 
 							visualSnappedGrid = RealtimeCSG.CSGGrid.FindAllGridEdgesThatTouchPoint(camera, worldPosition);
 
-							extrusionPoints[p].Position = GeometryUtility.ProjectPointOnInfiniteLine(worldPosition, brushPosition, movePolygonDirection);
+							var position = GeometryUtility.ProjectPointOnInfiniteLine(worldPosition, brushPosition, movePolygonDirection);
+							if (extrusionPoints[p].Position.Equals(position))
+							{
+								GUI.changed = true;
+								Event.current.Use();
+								break;
+							}
+							if (!undoReconciliation)
+								Undo.RecordObject(this, "Extrude shape");
+							extrusionPoints[p].Position = position;
 
 							if (p == 0)
 							{

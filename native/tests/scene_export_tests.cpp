@@ -1,5 +1,6 @@
 #include "scene_fixture.h"
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 using namespace realtimecsg::recovered;
@@ -78,9 +79,135 @@ void roundedSliver() {
     try { exportPreparedScene(&input,1); } catch (const std::invalid_argument&) { rejected=true; }
     require(rejected,"Area filter hid invalid topology");
 }
+void spatiallySeparatedGroups() {
+    scene_test::Box a,b({3,-1,-1},{5,1,1}),c({-.5f,-.5f,-.5f},{.5f,.5f,.5f});
+    // A op (B intersect C). B and C are disjoint: resolving B to Outside
+    // must empty the group, not prune B and accidentally leave C behind.
+    CategorizationNode nodes[]={{0,2,CSGOperation::Additive,0,0,0},
+        {0,0,CSGOperation::Additive,1,0,0},{2,2,CSGOperation::Subtractive,0,0,0},
+        {0,0,CSGOperation::Additive,1,0,0},{0,0,CSGOperation::Intersecting,1,0,0}};
+    const int children[]={1,2,3,4};
+    const SceneBrushInput brushes[]={a.input(1,11),b.input(3,31),c.input(4,41)};
+    SceneBuildInput input{1,0,nodes,5,children,4,brushes,3,128,2048,4096,512};
+    for(int op=0;op<3;++op) {
+        nodes[2].operation=static_cast<CSGOperation>(op);
+        const auto result=buildConvexScene(input);
+        require(std::abs(scene_test::volume(result)-(op==2?0:8))<1e-5,
+                "Spatial hint pruned an empty intersection incorrectly");
+    }
+    nodes[2].operation=CSGOperation::Subtractive;
+    nodes[4].operation=CSGOperation::Additive;
+    require(std::abs(scene_test::volume(buildConvexScene(input))-7)<1e-5,
+            "Spatial hint changed subtractive union group");
+}
+void cachedPrograms() {
+    scene_test::Box a,b({3,-1,-1},{5,1,1},30);
+    CategorizationNode nodes[]={{0,2,CSGOperation::Additive,0,0,0},
+        {0,0,CSGOperation::Additive,1,0,0},{0,0,CSGOperation::Additive,1,0,0}};
+    int children[]={1,2};
+    SceneBrushInput brushes[]={a.input(1,11),b.input(2,89)};
+    SceneBuildInput input{1,0,nodes,3,children,2,brushes,2,128,2048,4096,512};
+    ConvexPreparationCache cache;
+    auto compare=[&]() {
+        brushes[0]=a.input(1,11);brushes[1]=b.input(2,89);
+        const auto expected=buildConvexScene(input),actual=buildConvexScene(input,&cache);
+        auto same=[](const auto& x,const auto& y) {
+            return x.size()==y.size() && (x.empty() ||
+                std::memcmp(x.data(),y.data(),x.size()*sizeof(x[0]))==0);
+        };
+        require(same(expected.vertices,actual.vertices) && same(expected.indices,actual.indices)
+            && same(expected.triangles,actual.triangles) && same(expected.submeshes,actual.submeshes),
+            "Program cache changed scene geometry/attributes/provenance");
+        require(cache.programBytes<=cache.programBudget,"Program cache exceeds payload budget");
+    };
+    compare();require(cache.programMisses==2,"Initial programs were not compiled");
+    compare();require(cache.programHits==2,"Unchanged programs were not reused");
+    // Geometry changes without a new Outside relation reuse the program, but
+    // must still rebuild positions, UV, bounds and triangle origins.
+    a=scene_test::Box({-1,-1,-1},{.75f,1,1});
+    compare();require(cache.programHits==2,"Separated resize invalidated unchanged decisions");
+    b=scene_test::Box({0,-1,-1},{2,1,1},30);
+    compare();require(cache.programMisses==2,"Contact change reused stale Outside hints");
+    compare();require(cache.programHits==2,"New hint programs were not retained");
+    for(auto operation:{CSGOperation::Subtractive,CSGOperation::Intersecting}) {
+        nodes[2].operation=operation;
+        compare();require(cache.programMisses==2,"Operation change reused stale programs");
+        compare();require(cache.programHits==2,"Operation programs were not retained");
+    }
+    std::swap(children[0],children[1]);
+    compare();require(cache.programMisses==2,"Child order change reused stale programs");
+    children[1]=0;
+    bool rejected=false;
+    try { buildConvexScene(input,&cache); } catch(const std::invalid_argument&) { rejected=true; }
+    require(rejected,"Program cache bypassed tree validation");
+    children[1]=1;compare();
+    // Validation remains active even when all decision programs would hit.
+    brushes[0].vertices=nullptr;rejected=false;
+    try { buildConvexScene(input,&cache); } catch(const std::invalid_argument&) { rejected=true; }
+    require(rejected,"Program cache bypassed source validation");
+}
+void cachedFragments() {
+    scene_test::Box a,b({4,-1,-1},{6,1,1},30),c({9,-1,-1},{11,1,1},40);
+    CategorizationNode nodes[]={{0,3,CSGOperation::Additive,0,0,0},
+        {0,0,CSGOperation::Additive,1,0,0},{0,0,CSGOperation::Additive,1,0,0},{0,0,CSGOperation::Additive,1,0,0}};
+    int children[]={1,2,3};SceneBrushInput brushes[3];
+    SceneBuildInput input{1,0,nodes,4,children,3,brushes,3,128,2048,4096,512};
+    ConvexPreparationCache cache;
+    auto compare=[&]() {
+        brushes[0]=a.input(1,11);brushes[1]=b.input(2,89);brushes[2]=c.input(3,105);
+        const auto expected=buildConvexScene(input),actual=buildConvexScene(input,&cache);
+        auto same=[](const auto& x,const auto& y) {return x.size()==y.size() &&
+            (x.empty() || std::memcmp(x.data(),y.data(),x.size()*sizeof(x[0]))==0);};
+        require(same(expected.vertices,actual.vertices) && same(expected.indices,actual.indices)
+            && same(expected.submeshes,actual.submeshes) && same(expected.triangles,actual.triangles),
+            "Incremental fragments changed geometry, attributes or provenance");
+        require(cache.fragmentBytes<=cache.fragmentBudget,"Fragment cache exceeds its memory budget");
+    };
+    compare();require(cache.fragmentMisses==3,"Initial fragments were not computed");
+    compare();require(cache.fragmentHits==3,"Static fragments were recomputed");
+    c=scene_test::Box({10,-1,-1},{12,1,1},40);
+    compare();require(cache.fragmentHits==2 && cache.fragmentMisses==1,"Distant move rebuilt static brushes");
+    a.surfaces[0].uvU.w=7;a.surfaces[0].materialId=99;
+    compare();require(cache.fragmentHits==3,"Attributes unnecessarily invalidated geometric fragments");
+    for (auto operation:{CSGOperation::Additive,CSGOperation::Subtractive,CSGOperation::Intersecting}) {
+        nodes[2].operation=operation;
+        for (int move=0;move<7;++move) {
+            const float x=-2.f+move*.75f;
+            b=scene_test::Box({x,-.75f,-.75f},{x+1.5f,.75f,.75f},30);
+            compare(); // enter, overlap, cross, then leave the first brush
+        }
+        compare();require(cache.fragmentHits==3,"Unchanged Boolean fragments were not retained");
+    }
+    std::swap(children[0],children[1]);compare();
+    input.brushCount=2;input.nodeCount=3;input.childCount=2;nodes[0].childCount=2;
+    compare();require(cache.fragments.count(105)==0,"Removed brush retained a fragment cache entry");
+}
+
+void adaptiveWorkspace() {
+    scene_test::Box a,b({0,-1,-1},{2,1,1},30);
+    CategorizationNode nodes[]={{0,2,CSGOperation::Additive,0,0,0},{0,0,CSGOperation::Additive,1,0,0},{0,0,CSGOperation::Subtractive,1,0,0}};
+    const int children[]={1,2};const SceneBrushInput brushes[]={a.input(1,11),b.input(2,89)};
+    SceneBuildInput input{1,0,nodes,3,children,2,brushes,2,128,65535,262140,65535};
+    ConvexPreparationCache cache;
+    const auto result=buildConvexSceneAdaptive(input,&cache,1024*1024);
+    require(std::abs(scene_test::volume(result)-4)<1e-5,"Adaptive Boolean result differs");
+    bool rejected=false;
+    try { buildConvexSceneAdaptive(input,&cache,1); } catch(const std::length_error&) { rejected=true; }
+    require(rejected,"Adaptive scratch ignored its shared memory budget");
+    require(std::abs(scene_test::volume(buildConvexSceneAdaptive(input,&cache,1024*1024))-4)<1e-5,
+        "Adaptive failure poisoned subsequent builds");
+    rejected=false;
+    try { buildConvexSceneAdaptive(input,&cache,0); } catch(const std::invalid_argument&) { rejected=true; }
+    require(rejected,"Adaptive zero budget accepted");
+    input.maxBrushVertices=8;input.maxBrushEdges=24;input.maxBrushPolygons=6;
+    rejected=false;
+    try { buildConvexSceneAdaptive(input,&cache,1024*1024); } catch(const std::length_error&) { rejected=true; }
+    require(rejected,"Adaptive scratch ignored per-brush hard limits");
+}
+
 }
 int main() {
-    try { attributesAndReversal(); fullBuild(); roundedSliver(); }
+    try { attributesAndReversal(); fullBuild(); roundedSliver(); spatiallySeparatedGroups(); cachedPrograms(); cachedFragments(); adaptiveWorkspace(); }
     catch (const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
     std::cout<<"Scene export attributes, material ranges, reversed winding, UV, tangents, bounds and full Boolean build passed\n";
 }

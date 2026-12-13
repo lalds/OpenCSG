@@ -88,9 +88,12 @@ TriangulatedBrush triangulateConvexBrush(const BrushMemoryView& brush, const Sur
     std::int64_t triangleCount = 0;
     for (int p = 0; p < brush.polygonCount; ++p) {
         const auto& polygon = brush.polygons[p];
-        if (polygon.edgeCount < 3 || polygon.surfaceIndex < 0 || polygon.surfaceIndex >= sourcePlaneCount)
+        if (polygon.edgeCount < 0 || polygon.surfaceIndex < 0 || polygon.surfaceIndex >= sourcePlaneCount)
             throw std::invalid_argument("Invalid convex source polygon");
-        triangleCount += polygon.edgeCount-2;
+        // Clipping can leave digons and removed loops. The recovered Create
+        // pass below reconnects their twins before emitting the surviving faces.
+        // Do not reject these intermediates as malformed source geometry.
+        if (polygon.edgeCount >= 3) triangleCount += polygon.edgeCount-2;
     }
     if (triangleCount > std::numeric_limits<int>::max() || triangleCount >= (std::int64_t(1)<<30))
         throw std::length_error("Too many triangles");
@@ -106,6 +109,7 @@ TriangulatedBrush triangulateConvexBrush(const BrushMemoryView& brush, const Sur
     auto working = brush;
     working.polygons = polygons.data(); working.edges = edges.data();
     createTriangleMesh(mesh,working,surfaces,sourcePlaneCount);
+    result.triangles.resize(static_cast<std::size_t>(mesh.triangleCount));
     flagTriangleVisibility(mesh);
     return result;
 }

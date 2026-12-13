@@ -78,6 +78,8 @@ namespace RealtimeCSG
 			dragGroup = -1;
 			hoverOverObject		= null;
 			prevHoverOverObject = null;
+			hoverOverMeshRenderer = null;
+			hoverMaterialIndex = -1;
 			hoverBrushSurfaces	= null;
 			selectAllSurfaces	= false;
 			hoverOnSelectedSurfaces = false;
@@ -96,6 +98,8 @@ namespace RealtimeCSG
 			if (hoverOverMeshRenderer != null)
 			{
 				var sharedMaterials = hoverOverMeshRenderer.sharedMaterials;
+				if (hoverMaterialIndex < 0 || hoverMaterialIndex >= sharedMaterials.Length)
+					return;
 				var material = GetMaterial();
 				if (sharedMaterials[hoverMaterialIndex] != material)
 				{
@@ -155,7 +159,7 @@ namespace RealtimeCSG
 			{
 				if (hoverBrushSurfaces.Length != highlight_brushes.Length)
 				{
-					modified = false;
+					modified = true;
 				} else
 				{
 					modified = false;
@@ -222,6 +226,8 @@ namespace RealtimeCSG
 
 		public bool BrushDragUpdated(SceneView sceneView)
 		{
+            bool prevSelectAllSurfaces = selectAllSurfaces;
+            selectAllSurfaces = Event.current.shift;
             var camera = sceneView.camera;
 			LegacyBrushIntersection intersection;
 			
@@ -272,8 +278,6 @@ namespace RealtimeCSG
 				}
 			} else
 			{
-				bool prevSelectAllSurfaces	= selectAllSurfaces;
-				selectAllSurfaces			= Event.current.shift;
 
 				//if (prevSelectAllSurfaces != selectAllSurfaces)
 				{
@@ -324,7 +328,7 @@ namespace RealtimeCSG
 					continue;
 
 				var rect = sceneview.camera.pixelRect;
-				if (rect.Contains(Event.current.mousePosition))
+				if (Event.current != null && rect.Contains(Event.current.mousePosition))
 				{
 					sceneview.Focus();
 				}
@@ -362,7 +366,7 @@ namespace RealtimeCSG
 
 				InternalCSGModelManager.UpdateMeshes();
 				MeshInstanceManager.UpdateHelperSurfaceVisibility();
-				HandleUtility.Repaint();
+				if (sceneView) sceneView.Repaint();
 			}
 			hoverBrushSurfaces = null;
 		}
@@ -561,7 +565,7 @@ namespace RealtimeCSG
 									var material = GetMaterial();
 									if (texGens[m].RenderMaterial != material)
 									{
-										if (modified)
+										if (!modified)
 										{
 											UndoInit();
 											Undo.RecordObject(brush, "Modifying material");

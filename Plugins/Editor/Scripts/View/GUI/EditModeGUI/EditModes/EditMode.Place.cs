@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -73,6 +73,8 @@ namespace RealtimeCSG
 		Vector3			worldDeltaMovement		= MathConstants.zeroVector3;
 		Vector2         realMousePosition;
 		Vector3[]		snapVertices = null;
+		int lastResizeHandle = -1;
+		Vector3 lastResizeOffset;
 							
 		EventModifiers  prevModifiers			= EventModifiers.None;
 		//bool			prevYMode				= false;
@@ -265,6 +267,7 @@ namespace RealtimeCSG
 		
 		void ResetTool()
 		{
+			lastResizeHandle = -1;
 			prevActiveTransformPosition	= Vector3.zero;
 			prevActiveTransformRotation	= Quaternion.identity;
 			prevActiveTransformScale	= Vector3.one;
@@ -566,6 +569,7 @@ namespace RealtimeCSG
 
 		void UpdateTargetInfo()
         {
+            lastResizeHandle = -1;
             var camera = Camera.current;
             if (topTransforms.Length != backupPositions.Length)
 			{
@@ -616,7 +620,6 @@ namespace RealtimeCSG
 
 		public bool DeselectAll()
 		{
-			SceneQueryUtility.ClearDeepClick();
 			Selection.activeTransform = null; 
 			return false; 
 		}
@@ -896,7 +899,7 @@ namespace RealtimeCSG
 			}
 			UpdateTargetBounds();
 			CSG_EditorGUIUtility.RepaintAll();
-			return false;
+			return true;
 		}
 
 		internal void CloneMoveByOffset(Vector3 offset)
@@ -966,6 +969,8 @@ namespace RealtimeCSG
 			}
 
 			snappedOffset = worldOffset;
+			if (IsUnchangedResize(boundsCenterIndex, localOffset))
+				return;
 
 
 			targetLocalCenterPoints[boundsCenterIndex] = GridUtility.CleanPosition(originalLocalCenterPoints[boundsCenterIndex] + localOffset);
@@ -1008,6 +1013,8 @@ namespace RealtimeCSG
 			}
 			ControlMeshUtility.TransformBrushes(brushes, world_center_before, world_center_after, world_scale, activeSpaceMatrices);
 			InternalCSGModelManager.CheckSurfaceModifications(brushes, true);
+			lastResizeHandle = boundsCenterIndex;
+			lastResizeOffset = localOffset;
 			
 			lastLineMeshGeneration--;
 			UpdateTargetBounds();
@@ -1053,6 +1060,9 @@ namespace RealtimeCSG
 			}
 
 			snappedOffset = worldOffset;
+			var resizeHandle = targetBoundCenterIDs.Length + edgeCenter;
+			if (IsUnchangedResize(resizeHandle, localOffset))
+				return;
 			
 			var sides = BoundsUtilities.AABBEdgeSides[edgeCenter];
 			var tempPoints = new Vector3[targetLocalPoints.Length];
@@ -1113,11 +1123,23 @@ namespace RealtimeCSG
 			}
 			ControlMeshUtility.TransformBrushes(brushes, world_center_before, world_center_after, world_scale, activeSpaceMatrices);
 			InternalCSGModelManager.CheckSurfaceModifications(brushes, true);
+			lastResizeHandle = resizeHandle;
+			lastResizeOffset = localOffset;
 
 			lastLineMeshGeneration--;
 			UpdateTargetBounds();
 			UpdateTargetBoundsHandles(camera);
 			CSG_EditorGUIUtility.RepaintAll();
+		}
+
+		bool IsUnchangedResize(int handle, Vector3 localOffset)
+		{
+			// Mouse events inside one grid cell often resolve to the same
+			// request. Avoid new Undo records, brush copies and a dirty CSG tree.
+			// Exact equality preserves very small unsnapped edits and reversals.
+			return lastResizeHandle == -1
+				? localOffset.Equals(Vector3.zero)
+				: lastResizeHandle == handle && lastResizeOffset.Equals(localOffset);
 		}
 
 		MouseCursor currentCursor = MouseCursor.Arrow;
@@ -1703,7 +1725,6 @@ namespace RealtimeCSG
 
 					case EventType.KeyDown:
 					{
-						SceneQueryUtility.ClearDeepClick();
 						if (Tools.viewTool != ViewTool.FPS && Keys.CloneDragActivate.IsKeyPressed()) { cloneDragKeyPressed = true; Event.current.Use(); break; }
 						if (Keys.HandleSceneKeyDown(EditModeManager.CurrentTool, false)) { Event.current.Use(); break; }
 						if (Keys.FlipSelectionX.IsKeyPressed()) { Event.current.Use(); break; }
@@ -1804,7 +1825,7 @@ namespace RealtimeCSG
 							} else
 							if (Tools.current != Tool.Move)
 							{
-								if (hoverOnBoundsCenter != -1)
+								if (hoverOnBoundsCenter >= 0 && hoverOnBoundsCenter < targetBoundCenterIDs.Length)
 								{
 									if (Event.current.modifiers == EventModifiers.None)
 									{
@@ -1812,7 +1833,7 @@ namespace RealtimeCSG
 										newControlID = targetBoundCenterIDs[hoverOnBoundsCenter];
 									}
 								} else
-								if (hoverOnBoundsEdge != -1)
+								if (hoverOnBoundsEdge >= 0 && hoverOnBoundsEdge < targetBoundEdgeIDs.Length)
 								{
 									if (Event.current.modifiers == EventModifiers.None)
 									{
@@ -1941,7 +1962,7 @@ namespace RealtimeCSG
 										}
 									}
 
-									if (closest_brush >= 0 && closest_brush <= brushes.Length)
+									if (closest_brush >= 0 && closest_brush < brushes.Length && closest_brush < brushControlIDs.Length)
 									{
 										HandleUtility.AddControl(brushControlIDs[closest_brush], 3.0f);
 									}

@@ -101,6 +101,11 @@ namespace RealtimeCSG
 
 			if (!forceHierarchyUpdate && skipCheckForChanges)
 				return;
+			if (!forceHierarchyUpdate && DeferMeshUpdateDuringInput())
+			{
+				deferredInteractiveChanges = true;
+				return;
+			}
 			
 			lock (_lockObj)
 			{ 
@@ -128,6 +133,7 @@ namespace RealtimeCSG
 					_isHierarchyModified = false;
 				}
 
+				deferredInteractiveChanges = false;
 				InternalCSGModelManager.UpdateMeshes();
 				MeshInstanceManager.UpdateHelperSurfaceVisibility();
 			}

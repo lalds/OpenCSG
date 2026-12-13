@@ -26,6 +26,7 @@ using realtimecsg::recovered::buildConvexScene;
 using realtimecsg::recovered::kSceneAbiVersion;
 
 struct MeshSnapshot {
+  std::shared_ptr<realtimecsg::recovered::ConvexPreparationCache> preparationCache;
   ExportedScene scene;
   std::vector<SceneVertex> vertices;
   std::vector<std::int32_t> indices;
@@ -45,15 +46,17 @@ struct BrushStorage {
   std::vector<SceneSurface> surfaces;
 };
 
+ExportedScene buildWithGrowingWorkspace(SceneBuildInput input,realtimecsg::recovered::ConvexPreparationCache* cache) {
+  input.maxBrushVertices=65535;
+  input.maxBrushEdges=262140;
+  input.maxBrushPolygons=65535;
+  return realtimecsg::recovered::buildConvexSceneAdaptive(input,cache,256ull*1024*1024);
+}
+
 float dot(ScenePosition a, ScenePosition b) {
   return a.x * b.x + a.y * b.y + a.z * b.z;
 }
-ScenePosition normalize(double x, double y, double z) {
-  const double n = std::hypot(x, y, z);
-  if (!(n > 0) || !std::isfinite(n))
-    throw std::runtime_error("brush polygon has a degenerate winding");
-  return {float(x / n), float(y / n), float(z / n)};
-}
+
 ScenePosition point(const float *m, ::Vector3 v) {
   return {m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12],
           m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13],
@@ -183,7 +186,35 @@ bool buildStorage(const Node &node, const StoredBrushMesh &source,
       ny += az * bx - ax * bz;
       nz += ax * by - ay * bx;
     }
-    ScenePosition n = normalize(nx, ny, nz);
+    ScenePosition n;
+    const double len = std::hypot(nx, ny, nz);
+    if ((len > 1e-12) && std::isfinite(len)) {
+      n = {float(nx / len), float(ny / len), float(nz / len)};
+    } else {
+      bool found = false;
+      for (int j = 1; j < p.edgeCount; ++j) {
+        auto v = out.vertices[source.halfEdges[p.firstEdge + j].vertexIndex];
+        double dx = double(v.x) - origin.x;
+        double dy = double(v.y) - origin.y;
+        double dz = double(v.z) - origin.z;
+        double dlen = std::hypot(dx, dy, dz);
+        if (dlen > 1e-6) {
+          dx /= dlen; dy /= dlen; dz /= dlen;
+          if (std::abs(dx) > std::abs(dz)) {
+            double h = std::hypot(dy, dx);
+            n = {float(-dy / h), float(dx / h), 0.0f};
+          } else {
+            double h = std::hypot(dz, dy);
+            n = {0.0f, float(-dz / h), float(dy / h)};
+          }
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        n = {0.0f, 1.0f, 0.0f};
+      }
+    }
     // A reflected transform reverses the source winding. Reverse the
     // normal here so the stored polygon remains outward-facing.
     if (det < 0)
@@ -346,7 +377,11 @@ bool PluginManager::UpdateAllTreeMeshes() {
             262140, (int64_t(maxEdges) + 4099) & ~int64_t(3)));
         input.maxBrushPolygons = static_cast<int>(
             std::min<int64_t>(65535, int64_t(maxPolygons) + 512));
-        auto exported = buildConvexScene(input);
+        const auto previous=g_meshSnapshots.find(treeID);
+        snapshot.preparationCache=previous!=g_meshSnapshots.end() ? previous->second.preparationCache : nullptr;
+        if(!snapshot.preparationCache)
+          snapshot.preparationCache=std::make_shared<realtimecsg::recovered::ConvexPreparationCache>();
+        auto exported = buildWithGrowingWorkspace(input,snapshot.preparationCache.get());
         snapshot.scene = exported;
         snapshot.vertices = std::move(exported.vertices);
         snapshot.indices = std::move(exported.indices);
@@ -401,6 +436,7 @@ bool PluginManager::GenerateMeshDescriptions(
         si == g_meshSnapshots.end())
       return false;
     MeshSnapshot next;
+    next.preparationCache=si->second.preparationCache;
     next.scene = si->second.scene;
     next.vertices = si->second.vertices;
     next.indices = si->second.indices;
@@ -490,7 +526,13 @@ bool PluginManager::GenerateMeshDescriptions(
                   std::numeric_limits<float>::max()};
           maxs = {-mins.x, -mins.y, -mins.z};
         };
-        for (int ti : group.second) {
+        // Keep output batches stable while a brush moves. One changed brush
+        // should not make Unity upload/cook the entire material's scene mesh.
+        // IDs are stable through transforms; position-based buckets would churn.
+        std::map<int,std::vector<int>> chunks;
+        for (int ti:group.second) chunks[next.triangles[ti].brushIndex/64].push_back(ti);
+        for (const auto& chunk:chunks) {
+        for (int ti : chunk.second) {
           int old[3];
           int required = 0;
           for (int k = 0; k < 3; ++k) {
@@ -500,7 +542,7 @@ bool PluginManager::GenerateMeshDescriptions(
             if (remap.find(old[k]) == remap.end())
               ++required;
           }
-          if (mesh.positions.size() + required > 65535)
+          if (mesh.positions.size() + required > 65000)
             emit();
           for (int k = 0; k < 3; ++k) {
             auto found = remap.find(old[k]);
@@ -530,6 +572,7 @@ bool PluginManager::GenerateMeshDescriptions(
           }
         }
         emit();
+        }
       }
     }
     ni->second.cachedMeshDescriptions = next.descriptions;

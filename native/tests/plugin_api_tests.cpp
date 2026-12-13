@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -47,6 +48,7 @@ struct Box {
 struct Output {
   std::vector<GeneratedMeshDescription> descriptions;
   double volume = 0;
+  float maxY = -INFINITY;
 };
 Output output(int tree) {
   MeshQuery query{uint32_t(LayerUsageFlags_Renderable) | (1u << 24),
@@ -71,6 +73,8 @@ Output output(int tree) {
                              positions.data(), tangents.data(), normals.data(),
                              uv.data(), &center, &size),
             "Mesh copy failed");
+    for (const auto &position : positions)
+      result.maxY = std::max(result.maxY, position.y);
     for (int index : indices)
       require(index >= 0 && index < d.vertexCount, "Invalid mesh index");
     for (int i = 0; i < d.indexCount; i += 3) {
@@ -83,6 +87,108 @@ Output output(int tree) {
     }
   }
   return result;
+}
+void slitEdits() {
+  ClearAllNodes();
+  int tree=0;
+  require(GenerateTree(1800,&tree),"Slit tree failed");
+  Box tile({0,0,0},{1,1,1},61);
+  const int tileMesh=tile.create();
+  for(int y=0;y<8;++y)for(int x=0;x<8;++x){
+    int node=0;
+    require(GenerateBrush(1801+y*8+x,&node) && SetBrushMeshID(node,tileMesh) &&
+            AddChildNode(tree,node),"Slit tile failed");
+    Matrix4x4 pose{};pose.values[0]=pose.values[5]=pose.values[10]=pose.values[15]=1;
+    pose.values[12]=float(x);pose.values[13]=float(y);
+    require(SetNodeLocalTransformation(node,pose.values),"Slit tile transform failed");
+  }
+  Box slit({-.2f,0,-1},{.2f,8,2},62);
+  int cutter=0,cutMesh=slit.create();
+  require(cutMesh && GenerateBrush(1900,&cutter) && SetBrushMeshID(cutter,cutMesh) &&
+          SetBrushOperationType(cutter,CSGOperationType::Subtractive) &&
+          AddChildNode(tree,cutter),"Slit cutter failed");
+  Matrix4x4 pose{};pose.values[0]=pose.values[5]=pose.values[10]=pose.values[15]=1;
+  pose.values[12]=3.5f;
+  auto check=[&](double expected,const char* label){
+    require(SetNodeLocalTransformation(cutter,pose.values),"Slit edit failed");
+    const auto start=std::chrono::steady_clock::now();
+    require(UpdateAllTreeMeshes(),"Slit rebuild failed");
+    auto result=output(tree);
+    require(std::abs(result.volume-expected)<.001,"Slit edit changed Boolean volume");
+    uint64_t signature=1469598103934665603ull;
+    for(const auto& d:result.descriptions){
+      signature=(signature^uint64_t(d.geometryHashValue))*1099511628211ull;
+      signature=(signature^uint64_t(d.surfaceHashValue))*1099511628211ull;
+    }
+    std::cout<<"65-brush slit "<<label<<": "<<std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-start).count()<<" ms, signature "<<signature<<"\n";
+  };
+  check(60.8,"initial");
+  pose.values[12]=3.6f;check(60.8,"move");
+  pose.values[0]=2;check(57.6,"resize");
+  Box taller({-.2f,0,-1},{.2f,9,2},62);
+  require(UpdateBrushMesh(cutMesh,8,taller.vertices.data(),24,taller.edges.data(),6,
+          taller.polygons.data()),"Slit source edit failed");
+  check(57.6,"source-edit");
+  ClearAllNodes();
+}
+void largeTreeEdits() {
+  ClearAllNodes();
+  int tree=0, last=0, lastMesh=0;
+  require(GenerateTree(800,&tree),"Large edit tree failed");
+  constexpr int count=192;
+  for(int i=0;i<count;++i) {
+    // Touching pairs test shared faces; pairs are spread across the map.
+    const float x=(i/2%16)*4.f+(i%2), z=(i/32)*4.f;
+    Box box({0,0,0},{1,1,1},51);
+    int mesh=box.create(), node=0;
+    require(mesh && GenerateBrush(801+i,&node) && SetBrushMeshID(node,mesh) &&
+                AddChildNode(tree,node),"Large edit brush failed");
+    Matrix4x4 pose{};
+    pose.values[0]=pose.values[5]=pose.values[10]=pose.values[15]=1;
+    pose.values[12]=x; pose.values[14]=z;
+    require(SetNodeLocalTransformation(node,pose.values),"Large edit pose failed");
+    last=node;lastMesh=mesh;
+  }
+  std::vector<GeneratedMeshDescription> previousDescriptions;
+  auto check=[&](double expected,const char* label) {
+    const auto start=std::chrono::steady_clock::now();
+    require(UpdateAllTreeMeshes(),"Large edit rebuild failed");
+    auto result=output(tree);
+    require(std::abs(result.volume-expected)<.001,"Large edit changed Boolean volume");
+    require(result.descriptions.size()>=3,"Large model was not split into bounded stable chunks");
+    if(!previousDescriptions.empty()) {
+      require(previousDescriptions.size()==result.descriptions.size(),"Moving brush churned stable mesh chunks");
+      std::size_t unchanged=0;
+      for(std::size_t i=0;i<previousDescriptions.size();++i)
+        if(previousDescriptions[i].geometryHashValue==result.descriptions[i].geometryHashValue
+            && previousDescriptions[i].surfaceHashValue==result.descriptions[i].surfaceHashValue)++unchanged;
+      require(unchanged>=result.descriptions.size()-2 && unchanged<result.descriptions.size(),
+          "Local edit invalidated unrelated mesh chunks or lost its own change");
+    }
+    previousDescriptions=result.descriptions;
+    uint64_t signature=1469598103934665603ull;
+    for(const auto& d:result.descriptions) {
+      signature=(signature^uint64_t(d.geometryHashValue))*1099511628211ull;
+      signature=(signature^uint64_t(d.surfaceHashValue))*1099511628211ull;
+    }
+    std::cout<<"192-brush "<<label<<": "<<std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-start).count()<<" ms, signature "<<signature<<"\n";
+  };
+  check(count,"initial");
+  Matrix4x4 pose{};
+  pose.values[0]=pose.values[5]=pose.values[10]=pose.values[15]=1;
+  pose.values[12]=61;pose.values[14]=20;pose.values[13]=2;
+  require(SetNodeLocalTransformation(last,pose.values),"Large move failed");
+  check(count,"move");
+  pose.values[5]=2;
+  require(SetNodeLocalTransformation(last,pose.values),"Large resize failed");
+  check(count+1,"resize");
+  Box extruded({0,0,0},{1,1,2},51);
+  require(UpdateBrushMesh(lastMesh,8,extruded.vertices.data(),24,extruded.edges.data(),6,
+                          extruded.polygons.data()),"Large source edit failed");
+  check(count+3,"source-edit");
+  ClearAllNodes();
 }
 } // namespace
 int main() {
@@ -141,6 +247,19 @@ int main() {
     require(RayCastIntoTreeMultiCount(tree, &start, &end, matrix.values, 0, 1,
                                       nullptr, 0) > 0,
             "Visible triangle picking failed after descriptions");
+    require(RayCastIntoTreeMultiCount(tree,&start,&end,matrix.values,123456,1,nullptr,0)==0,
+            "Picking ignored its layer filter");
+    const int ignoredBrushes[]={a,b};
+    require(RayCastIntoTreeMultiCount(tree,&start,&end,matrix.values,0,1,ignoredBrushes,2)==0,
+            "Picking ignored its excluded brush list");
+    Vector3 missedStart{-3,100,100},missedEnd{3,100,100};
+    require(RayCastIntoTreeMultiCount(tree,&missedStart,&missedEnd,matrix.values,0,1,nullptr,0)==0,
+            "Picking reported a missed triangle");
+    const int visibleHits=RayCastIntoTreeMultiCount(tree,&start,&end,matrix.values,41,1,nullptr,0);
+    std::vector<CSGTreeBrushIntersection> hits(static_cast<std::size_t>(visibleHits));
+    require(visibleHits>0 && RayCastMultiGet(visibleHits,hits.data()),"Filtered picking lost its output");
+    for(int i=1;i<visibleHits;++i)require(hits[i-1].intersection.distance<=hits[i].intersection.distance,
+        "Picking changed nearest-hit order");
     CSGTreeBrushIntersection hit{};
     require(RayCastIntoBrush(a, &start, &end, matrix.values, 1, &hit) &&
                 hit.brushUserID == 2,
@@ -268,6 +387,131 @@ int main() {
                 UpdateAllTreeMeshes() && !output(tree).descriptions.empty(),
             "Tiny box failed to recover after collapse");
     ClearAllNodes();
+    // Many independent clipping planes need substantially more workspace than
+    // the largest source brush plus a fixed 512 vertices.
+    require(GenerateTree(201, &tree), "Capacity scene tree failed");
+    Box floor({-16, -.5f, -16}, {16, .5f, 16}, 41);
+    int floorMesh = floor.create(), floorNode = 0;
+    require(floorMesh && GenerateBrush(202, &floorNode) &&
+                SetBrushMeshID(floorNode, floorMesh) && AddChildNode(tree, floorNode),
+            "Capacity scene floor failed");
+    Box bar({-10, -.05f, -.1f}, {10, .05f, .1f}, 41);
+    int barMesh = bar.create();
+    std::vector<int> bars;
+    for (int i = 0; i < 12; ++i) {
+      int id = 0;
+      require(GenerateBrush(203 + i, &id) && SetBrushMeshID(id, barMesh) &&
+                  AddChildNode(tree, id), "Capacity scene bar failed");
+      Matrix4x4 pose{};
+      const double angle = i * std::acos(-1.0) / 12;
+      pose.values[0] = pose.values[10] = float(std::cos(angle));
+      pose.values[2] = -float(std::sin(angle));
+      pose.values[8] = float(std::sin(angle));
+      pose.values[5] = pose.values[15] = 1;
+      pose.values[13] = 2 + i * .25f;
+      require(SetNodeLocalTransformation(id, pose.values), "Capacity scene transform failed");
+      bars.push_back(id);
+    }
+    require(UpdateAllTreeMeshes(), "Clipping workspace failed for 13 small source brushes");
+    require(std::abs(output(tree).volume - 1028.8) < .01,
+            "Capacity scene volume differs");
+    Matrix4x4 moved{};
+    moved.values[0] = moved.values[5] = moved.values[10] = moved.values[15] = 1;
+    moved.values[13] = 8;
+    require(SetNodeLocalTransformation(bars[0], moved.values) && UpdateAllTreeMeshes(),
+            "Capacity scene move kept a stale snapshot");
+    auto movedOutput = output(tree);
+    require(std::abs(movedOutput.volume - 1028.8) < .01 && movedOutput.maxY > 8.04f,
+            "Capacity scene move changed volume");
+    const auto moveStart = std::chrono::steady_clock::now();
+    for (int frame = 0; frame < 5; ++frame) {
+      moved.values[13] = 8 + frame * .1f;
+      require(SetNodeLocalTransformation(bars[0], moved.values) &&
+                  UpdateAllTreeMeshes(), "Repeated drag rebuild failed");
+      require(std::abs(output(tree).volume - 1028.8) < .01,
+              "Repeated drag changed Boolean volume");
+    }
+    const auto moveMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - moveStart).count();
+    std::cout << "Five drag rebuilds: " << moveMs << " ms\n";
+    {
+    // Regression: one heavily clipped floor must not multiply its enlarged
+    // workspace by hundreds of unrelated small brushes. This failed at the
+    // former global 256 MiB check even though only one brush needed growth.
+    Box crossing({-40,-.05f,-.1f},{40,.05f,.1f},41);
+    const int crossingMesh=crossing.create();
+    for(int i=0;i<64;++i) {
+      int node=0;
+      require(GenerateBrush(3000+i,&node) && SetBrushMeshID(node,crossingMesh)
+          && AddChildNode(tree,node),"Dense workspace crossing failed");
+      const double angle=i*std::acos(-1.0)/64;
+      Matrix4x4 pose{};
+      pose.values[0]=pose.values[10]=float(std::cos(angle));
+      pose.values[2]=-float(std::sin(angle));pose.values[8]=float(std::sin(angle));
+      pose.values[5]=pose.values[15]=1;pose.values[13]=.5f;
+      require(SetNodeLocalTransformation(node,pose.values),"Dense workspace crossing transform failed");
+    }
+    require(UpdateAllTreeMeshes(),"Dense workspace baseline failed");
+    const double denseVolume=output(tree).volume;
+    Box distant({-.5f,-.5f,-.5f},{.5f,.5f,.5f},41);
+    const int distantMesh=distant.create();
+    require(distantMesh!=0,"Large workspace decoy mesh failed");
+    for(int i=0;i<289;++i) {
+      int node=0;
+      require(GenerateBrush(1000+i,&node) && SetBrushMeshID(node,distantMesh)
+          && AddChildNode(tree,node),"Large workspace decoy failed");
+      Matrix4x4 pose{};
+      pose.values[0]=pose.values[5]=pose.values[10]=pose.values[15]=1;
+      pose.values[12]=100+3.f*i;
+      require(SetNodeLocalTransformation(node,pose.values),"Large workspace decoy transform failed");
+    }
+    require(UpdateAllTreeMeshes(),"366-brush workspace exhausted");
+    require(std::abs(output(tree).volume-(denseVolume+289))<.02,"366-brush workspace volume differs");
+    constexpr int sides=32;
+    std::vector<Vector3> cylinderVertices;
+    for(int ring=0;ring<2;++ring)for(int i=0;i<sides;++i) {
+      const double angle=2*std::acos(-1.0)*i/sides;
+      cylinderVertices.push_back({float(std::cos(angle)),float(ring*2),float(std::sin(angle))});
+    }
+    std::vector<std::vector<int>> faces(2);
+    for(int i=0;i<sides;++i) { faces[0].push_back(i);faces[1].push_back(2*sides-1-i); }
+    for(int i=0;i<sides;++i)faces.push_back({i,sides+i,sides+(i+1)%sides,(i+1)%sides});
+    std::vector<BrushMeshHalfEdge> cylinderEdges;
+    std::vector<BrushMeshPolygon> cylinderPolygons;
+    for(const auto& face:faces) {
+      BrushMeshPolygon polygon{};polygon.firstEdge=int(cylinderEdges.size());polygon.edgeCount=int(face.size());
+      polygon.surface.UV0={{1,0,0,0},{0,1,0,0}};
+      polygon.layers={LayerUsageFlags_RenderReceiveCastShadows,41,141,0};
+      cylinderPolygons.push_back(polygon);
+      for(int v:face)cylinderEdges.push_back({v,-1});
+    }
+    for(const auto& p:cylinderPolygons)for(int c=0;c<p.edgeCount;++c) {
+      auto& e=cylinderEdges[p.firstEdge+c];
+      const int previous=cylinderEdges[p.firstEdge+(c+p.edgeCount-1)%p.edgeCount].vertexIndex;
+      for(const auto& q:cylinderPolygons)for(int d=0;d<q.edgeCount;++d)
+        if(cylinderEdges[q.firstEdge+d].vertexIndex==previous &&
+            cylinderEdges[q.firstEdge+(d+q.edgeCount-1)%q.edgeCount].vertexIndex==e.vertexIndex)
+          e.twinIndex=q.firstEdge+d;
+      require(e.twinIndex>=0,"Cylinder twin missing");
+    }
+    const int cylinderMesh=CreateBrushMesh(2000,int(cylinderVertices.size()),cylinderVertices.data(),
+        int(cylinderEdges.size()),cylinderEdges.data(),int(cylinderPolygons.size()),cylinderPolygons.data());
+    int cylinder=0;
+    require(cylinderMesh && GenerateBrush(2000,&cylinder) && SetBrushMeshID(cylinder,cylinderMesh)
+        && AddChildNode(tree,cylinder),"367th cylinder creation failed");
+    Matrix4x4 cylinderPose{};
+    cylinderPose.values[0]=cylinderPose.values[5]=cylinderPose.values[10]=cylinderPose.values[15]=1;
+    const double cylinderVolume=sides*std::sin(2*std::acos(-1.0)/sides);
+    for(int move=0;move<3;++move) {
+      cylinderPose.values[13]=60.f+move*2;
+      require(SetNodeLocalTransformation(cylinder,cylinderPose.values) && UpdateAllTreeMeshes(),
+          "367-brush cylinder move kept a stale snapshot");
+      const auto result=output(tree);
+      require(std::abs(result.volume-(denseVolume+289+cylinderVolume))<.02 && result.maxY>61.99f+move*2,
+          "367-brush cylinder geometry did not follow its transform");
+    }
+    }
+    ClearAllNodes();
     // Convex partitioning must not expose render triangulation as source
     // topology. Cylinder caps need one editable n-gon, in either winding.
     std::vector<Vector2> circle;
@@ -303,6 +547,8 @@ int main() {
       }
     }
     require(std::abs(twiceArea - 6) < 1e-6, "Concave partition changed total area");
+    largeTreeEdits();
+    slitEdits();
     std::cout << "Plugin ABI, hierarchy, Boolean volumes, reflection, dirty "
                  "lifecycle, picking, UV, outlines and validation passed\n";
   } catch (const std::exception &e) {

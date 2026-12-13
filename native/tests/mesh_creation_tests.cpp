@@ -78,9 +78,29 @@ void atomicErrorsAndEmpty() {
     TriangleMeshView empty{}; BrushMemoryView brush{}; SurfaceView surfaces{};
     require(rcsg_recovered_create_triangle_mesh(&empty,&brush,&surfaces,0) == 0,"Empty Create failed");
 }
+void adapterDegeneracy() {
+    Fixture f;
+    const auto polygons=f.polygons;
+    const auto edges=f.edges;
+    auto result=triangulateConvexBrush(f.brush,f.surfaces,2);
+    require(result.triangles.size()==2 && result.vertices.size()==4,
+        "Convex adapter rejected recoverable digon");
+    require(std::memcmp(polygons.data(),f.polygons.data(),sizeof(polygons))==0 &&
+        std::memcmp(edges.data(),f.edges.data(),sizeof(edges))==0,
+        "Convex adapter mutated its const source");
+    // The same input after the recovered Create pass contains a removed loop.
+    require(f.run()==0,"Create fixture failed");
+    result=triangulateConvexBrush(f.brush,f.surfaces,2);
+    require(result.triangles.size()==2,"Convex adapter rejected removed loop");
+    f.polygons[2].edgeCount=-1;
+    bool rejected=false;
+    try { triangulateConvexBrush(f.brush,f.surfaces,2); }
+    catch(const std::invalid_argument&) { rejected=true; }
+    require(rejected,"Convex adapter accepted negative loop size");
+}
 }
 int main() {
-    try { creation(); atomicErrorsAndEmpty(); }
+    try { creation(); atomicErrorsAndEmpty(); adapterDegeneracy(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "Create topology, source attributes, unused vertices and atomic errors passed\n";
 }

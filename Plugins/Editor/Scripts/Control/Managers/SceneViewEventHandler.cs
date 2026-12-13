@@ -18,7 +18,22 @@ namespace RealtimeCSG
 
         static int prevFocusControl;
 
-        internal static void OnScene( SceneView sceneView )
+        internal static void OnScene(SceneView sceneView)
+        {
+            var current = Event.current;
+            if (current != null && (current.rawType == EventType.MouseDrag ||
+                (current.rawType == EventType.MouseMove && GUIUtility.hotControl != 0)))
+            {
+                using (InternalCSGModelManager.BeginInteractiveChanges())
+                    OnSceneImmediate(sceneView);
+            }
+            else
+                OnSceneImmediate(sceneView);
+            if (current != null && current.rawType == EventType.MouseUp)
+                InternalCSGModelManager.FlushInteractiveChanges();
+        }
+
+        static void OnSceneImmediate( SceneView sceneView )
         {
             CSGSettings.RegisterSceneView( sceneView );
 

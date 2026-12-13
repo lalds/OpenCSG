@@ -303,16 +303,6 @@ int32_t RayCastIntoTreeMultiCount(int32_t tree, const Vector3 *a,
       if (count && std::find(ignored, ignored + count, origin.brushIndex) !=
                        ignored + count)
         continue;
-      Node node;
-      StoredBrushMesh mesh;
-      if (!PluginAccess::Brush(origin.brushIndex, node, mesh) ||
-          origin.surfaceIndex < 0 ||
-          origin.surfaceIndex >= int(mesh.polygons.size()))
-        continue;
-      const auto &poly = mesh.polygons[origin.surfaceIndex];
-      if ((ignore && !(poly.layers.layerUsage & LayerUsageFlags_Renderable)) ||
-          (filter && poly.layers.layerParameter1 != filter))
-        continue;
       Vector3 p[3];
       for (int c = 0; c < 3; ++c) {
         auto v = scene.vertices[scene.indices[t * 3 + c]].position;
@@ -320,6 +310,17 @@ int32_t RayCastIntoTreeMultiCount(int32_t tree, const Vector3 *a,
       }
       double at;
       if (rayTriangle(*a, *b, p[0], p[1], p[2], at)) {
+        // Most scene triangles miss the mouse ray. Only fetch/copy source
+        // topology for actual hits, rather than once per exported triangle.
+        Node node;
+        StoredBrushMesh mesh;
+        if (!PluginAccess::Brush(origin.brushIndex, node, mesh) ||
+            origin.surfaceIndex < 0 || origin.surfaceIndex >= int(mesh.polygons.size()))
+          continue;
+        const auto &poly = mesh.polygons[origin.surfaceIndex];
+        if ((ignore && !(poly.layers.layerUsage & LayerUsageFlags_Renderable)) ||
+            (filter && poly.layers.layerParameter1 != filter))
+          continue;
         CSGTreeBrushIntersection hit;
         if (fillHit(node, mesh, origin.surfaceIndex, m, *a, *b, at, hit) &&
             (!nearest.count(node.nodeID) ||

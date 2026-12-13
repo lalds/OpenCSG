@@ -774,6 +774,25 @@ namespace RealtimeCSG
 
 		}
 
+		// Snapping can produce the same corner on many consecutive mouse events.
+		// StartExtrudeMode prepares the polygons; UpdateExtrudedShape publishes them once.
+		internal void UpdateCorner(Camera camera, int index, Vector3 position)
+		{
+			if (settings.vertices[index].Equals(position))
+				return;
+			if (!undoReconciliation)
+				Undo.RecordObject(this, "Modify shape");
+			settings.vertices[index] = position;
+			CenterExtrusionPoints(buildPlane);
+			if (editMode == EditMode.ExtrudeShape)
+			{
+				StartExtrudeMode(camera);
+				UpdateExtrudedShape();
+			}
+			else
+				UpdateBaseShape();
+		}
+
 		protected override void HandleEditShapeEvents(SceneView sceneView, Rect sceneRect)
 		{
             var camera = sceneView.camera;
@@ -925,8 +944,6 @@ namespace RealtimeCSG
 							break;
 						if (GUIUtility.hotControl == id && Event.current.button == 0)
 						{
-							Undo.RecordObject(this, "Modify shape");
-
 							var mouseRay		= HandleUtility.GUIPointToWorldRay(Event.current.mousePosition);
 							RealtimeCSG.CSGGrid.SetForcedGrid(camera, buildPlane);
 							var alignedPlane	= new CSGPlane(RealtimeCSG.CSGGrid.CurrentWorkGridPlane.normal, settings.vertices[0]);
@@ -945,17 +962,7 @@ namespace RealtimeCSG
 								
 							base.visualSnappedGrid = RealtimeCSG.CSGGrid.FindAllGridEdgesThatTouchPoint(camera, worldPosition);
 
-							settings.vertices[i] = worldPosition;
-							
-							CenterExtrusionPoints(buildPlane);
-							UpdateBaseShape();
-
-							if (editMode == EditMode.ExtrudeShape)
-							{
-								StartExtrudeMode(camera);
-								UpdateBaseShape();
-							}
-							UpdateExtrudedShape();
+							UpdateCorner(camera, i, worldPosition);
 
 							GUI.changed = true;
 							Event.current.Use(); 

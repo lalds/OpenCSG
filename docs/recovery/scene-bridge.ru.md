@@ -1,5 +1,10 @@
 # Выдача сцены, C ABI и первый запуск в Unity Linux
 
+Документ об отдельном research scene ABI на этапе до интеграции исходного редактора.
+Позднее добавлен самостоятельный compat-модуль для старых экспортов; research ABI
+остаётся отдельным. Текущие границы описаны в [native-api](../native-api.ru.md)
+и [status](../status.ru.md).
+
 Добавлен сквозной исследовательский путь от исходных выпуклых brushes и дерева
 операций до UnityEngine.Mesh. Это **новый bridge v1**, а не замена существующих
 GenerateTree/GenerateMeshDescriptions/GetGeneratedMesh и остальных экспортов

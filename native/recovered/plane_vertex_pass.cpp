@@ -7,6 +7,8 @@
 
 namespace realtimecsg::recovered {
 namespace detail {
+bool removePlaneVertexWorking(TriangleMeshView&,const SurfaceView&,int,int,PlaneOptimizationContextView&,
+    BrushEdgeGroupView*,BrushEdgeTriangleList*,BrushEdgeConnectionList*,int&);
 void removeTwoSurfaceVerticesWorking(TriangleMeshView&, const SurfaceView&, int, PlaneOptimizationContextView&,
     BrushEdgeGroupView*, BrushEdgeTriangleList*, BrushEdgeConnectionList*, int&);
 }
@@ -93,7 +95,7 @@ static void runVertexPass(TriangleMeshView& mesh, const SurfaceView& surfaces, i
     };
     if (passes!=1) {
         for (int vertex = 0; vertex < working.vertexCount; ++vertex)
-            removeVertexInMiddleOfPlane(working,surfaces,planeCount,vertex,copiedContext.view,
+            detail::removePlaneVertexWorking(working,surfaces,planeCount,vertex,copiedContext.view,
                 copiedGroups.data(),copiedSources.data(),copiedConnections.data(),count);
         compact();
     }

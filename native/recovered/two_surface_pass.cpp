@@ -3,6 +3,8 @@
 #include <stdexcept>
 
 namespace realtimecsg::recovered::detail {
+bool removePlaneVertexWorking(TriangleMeshView&,const SurfaceView&,int,int,PlaneOptimizationContextView&,
+    BrushEdgeGroupView*,BrushEdgeTriangleList*,BrushEdgeConnectionList*,int&);
 // Runs only on the transaction's private mesh/context/group copies.
 void removeTwoSurfaceVerticesWorking(TriangleMeshView& mesh, const SurfaceView& surfaces, int planeCount,
     PlaneOptimizationContextView& context, BrushEdgeGroupView* groups, BrushEdgeTriangleList* sources,
@@ -21,7 +23,7 @@ void removeTwoSurfaceVerticesWorking(TriangleMeshView& mesh, const SurfaceView& 
                 break;
             }
             if (action==TwoSurfaceVertexAction::RemoveInPlane) {
-                removeVertexInMiddleOfPlane(mesh,surfaces,planeCount,plan.vertex,context,groups,sources,connections,groupCount);
+                removePlaneVertexWorking(mesh,surfaces,planeCount,plan.vertex,context,groups,sources,connections,groupCount);
                 break;
             }
             if (mesh.triangleCapacity-mesh.triangleCount<2 || mesh.vertexCount==mesh.vertexCapacity)
@@ -73,8 +75,8 @@ void removeTwoSurfaceVerticesWorking(TriangleMeshView& mesh, const SurfaceView& 
                 h=t.twins[((h&3u)+1)%3];
             } while (h!=ae+1);
             ++mesh.vertexCount; mesh.triangleCount+=2;
-            removeVertexInMiddleOfPlane(mesh,surfaces,planeCount,duplicate,context,groups,sources,connections,groupCount);
-            removeVertexInMiddleOfPlane(mesh,surfaces,planeCount,vertex,context,groups,sources,connections,groupCount);
+            removePlaneVertexWorking(mesh,surfaces,planeCount,duplicate,context,groups,sources,connections,groupCount);
+            removePlaneVertexWorking(mesh,surfaces,planeCount,vertex,context,groups,sources,connections,groupCount);
             break;
         }
     }

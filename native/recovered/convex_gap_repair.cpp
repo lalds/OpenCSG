@@ -7,6 +7,8 @@
 #include <map>
 #include <stdexcept>
 #include <utility>
+#include <set>
+#include <numeric>
 
 namespace realtimecsg::recovered {
 namespace {
@@ -104,7 +106,7 @@ struct Work {
         for (auto& group:output.edgeGroups) group.connections.clear();
     }
 };
-void resolve(std::vector<Work>& work, const std::map<int,int>& ids) {
+void resolve(std::vector<Work>& work, const std::map<int,int>& ids,bool independent=false) {
     for (std::size_t b=0;b<work.size();++b) {
         auto& local=work[b];
         for (std::size_t g=0;g<local.output.edgeGroups.size();++g) {
@@ -112,6 +114,8 @@ void resolve(std::vector<Work>& work, const std::map<int,int>& ids) {
             for (const auto& ref:group.surfaceRefs) foreign.push_back(ref.brushIndex);
             std::sort(foreign.begin(),foreign.end()); foreign.erase(std::unique(foreign.begin(),foreign.end()),foreign.end());
             for (const int id:foreign) {
+                const auto found=ids.find(id);
+                if (found==ids.end() && independent) continue; // Proven unmatched outside this component.
                 const int other=ids.at(id); const auto& candidates=work[other].output.edgeGroups;
                 for (std::size_t c=0;c<candidates.size();++c) {
                     const auto& candidate=candidates[c];
@@ -127,7 +131,7 @@ void resolve(std::vector<Work>& work, const std::map<int,int>& ids) {
     }
 }
 }
-ConvexGapRepairResult repairConvexGaps(const ConvexGapInput* inputs, int count, int budget) {
+static ConvexGapRepairResult repairComponent(const ConvexGapInput* inputs,int count,int budget,bool independent) {
     if (count<0 || budget<0 || (count && !inputs)) throw std::invalid_argument("Invalid convex gap inputs/budget");
     std::map<int,int> ids;
     for (int b=0;b<count;++b) {
@@ -135,10 +139,10 @@ ConvexGapRepairResult repairConvexGaps(const ConvexGapInput* inputs, int count, 
         if (!in.brush || in.brush->brushIndex<0 || !ids.emplace(in.brush->brushIndex,b).second || !in.surfaces
             || in.planeCount<=0 || !in.surfaces->planes) throw std::invalid_argument("Invalid convex gap brush/planes");
     }
-    validate(inputs,count,ids);
+    if (!independent) validate(inputs,count,ids);
     std::vector<Work> work; work.reserve(static_cast<std::size_t>(count));
     for (int b=0;b<count;++b) work.emplace_back(*inputs[b].brush,budget);
-    resolve(work,ids);
+    resolve(work,ids,independent);
     std::vector<GapDispatchNode> nodes; nodes.reserve(work.size());
     std::vector<GapBrushView> backlinks; backlinks.reserve(work.size());
     for (int b=0;b<count;++b) {
@@ -182,4 +186,104 @@ ConvexGapRepairResult repairConvexGaps(const ConvexGapInput* inputs, int count, 
     }
     return result;
 }
+ConvexGapRepairResult repairConvexGaps(const ConvexGapInput* inputs,int count,int budget) {
+    return repairComponent(inputs,count,budget,false);
+}
+ConvexGapRepairResult repairConvexGaps(const ConvexGapInput* inputs,int count,int budget,ConvexPreparationCache* cache) {
+    if (!cache) return repairConvexGaps(inputs,count,budget);
+    if (count<0 || budget<0 || (count && !inputs)) throw std::invalid_argument("Invalid convex gap inputs/budget");
+    std::map<int,int> ids;
+    for (int b=0;b<count;++b) {
+        const auto& in=inputs[b];
+        if (!in.brush || in.brush->brushIndex<0 || !ids.emplace(in.brush->brushIndex,b).second
+            || !in.surfaces || in.planeCount<=0 || !in.surfaces->planes)
+            throw std::invalid_argument("Invalid convex gap brush/planes");
+    }
+    validate(inputs,count,ids); // Cache hits must not bypass topology validation.
+    std::vector<int> parent(static_cast<std::size_t>(count));std::iota(parent.begin(),parent.end(),0);
+    auto root=[&](int b) { while (parent[b]!=b) {parent[b]=parent[parent[b]];b=parent[b];} return b; };
+    // Resolve the same reciprocal surface/line predicate as the full pass.
+    // Merely sharing a foreign plane does not make two meshes dependent.
+    // Recompute this graph before every lookup, so forming a new connection
+    // joins components and invalidates their previously independent results.
+    for (int b=0;b<count;++b) for (const auto& group:inputs[b].brush->edgeGroups) {
+        std::set<int> foreign;
+        for (const auto& ref:group.surfaceRefs) foreign.insert(ref.brushIndex);
+        for (int id:foreign) {
+            const int other=ids.at(id);
+            for (const auto& candidate:inputs[other].brush->edgeGroups) {
+                if (references(candidate,inputs[b].brush->brushIndex,group.surfaceA,group.surfaceB)
+                    && references(group,id,candidate.surfaceA,candidate.surfaceB)
+                    && sameLine(group.line,candidate.line) && sameLine(candidate.line,group.line)) {
+                    parent[root(b)]=root(other);break;
+                }
+            }
+        }
+    }
+    std::map<int,std::vector<int>> components;
+    for (int b=0;b<count;++b) components[root(b)].push_back(b);
+    cache->gapHits=cache->gapMisses=cache->gapReusedBrushes=0;
+    std::set<int> active;
+    ConvexGapRepairResult result;result.splitCount=0;result.brushes.resize(static_cast<std::size_t>(count));
+    for (const auto& component:components) {
+        const auto& members=component.second;
+        int id=inputs[members[0]].brush->brushIndex;
+        for (int b:members) id=std::min(id,inputs[b].brush->brushIndex);
+        active.insert(id);
+        std::vector<std::byte> key;
+        auto append=[&](const auto* data,std::size_t size) {
+            const auto length=reinterpret_cast<const std::byte*>(&size);
+            key.insert(key.end(),length,length+sizeof(size));
+            if (!size) return;
+            const auto begin=reinterpret_cast<const std::byte*>(data);
+            key.insert(key.end(),begin,begin+size*sizeof(*data));
+        };
+        append(&budget,1);
+        for (int b:members) {
+            const auto& in=inputs[b];const auto& brush=*in.brush;
+            append(&brush.brushIndex,1);append(in.surfaces->planes,in.planeCount);
+            append(brush.mesh.triangles.data(),brush.mesh.triangles.size());
+            append(brush.mesh.vertices.data(),brush.mesh.vertices.size());
+            const auto groups=brush.edgeGroups.size();append(&groups,1);
+            for (const auto& group:brush.edgeGroups) {
+                append(&group.surfaceA,1);append(&group.surfaceB,1);append(&group.line,1);
+                append(group.surfaceRefs.data(),group.surfaceRefs.size());
+                append(group.triangleEdges.data(),group.triangleEdges.size());
+            }
+        }
+        const auto found=cache->gapComponents.find(id);
+        if (found!=cache->gapComponents.end() && found->second.key==key) {
+            ++cache->gapHits;cache->gapReusedBrushes+=members.size();
+            result.splitCount=bounded(std::uint64_t(result.splitCount)+found->second.splitCount);
+            for (std::size_t j=0;j<members.size();++j) result.brushes[members[j]]=found->second.brushes[j];
+            continue;
+        }
+        ++cache->gapMisses;
+        std::vector<ConvexGapInput> subset;subset.reserve(members.size());
+        for (int b:members) subset.push_back(inputs[b]);
+        auto repaired=repairComponent(subset.data(),static_cast<int>(subset.size()),budget,true);
+        result.splitCount=bounded(std::uint64_t(result.splitCount)+repaired.splitCount);
+        for (std::size_t j=0;j<members.size();++j) result.brushes[members[j]]=repaired.brushes[j];
+        auto old=cache->gapComponents.find(id);
+        if (old!=cache->gapComponents.end()) {cache->gapBytes-=old->second.bytes;cache->gapComponents.erase(old);}
+        std::size_t bytes=key.capacity()+repaired.brushes.capacity()*sizeof(PreparedConvexBrush);
+        for (const auto& brush:repaired.brushes) {
+            bytes+=brush.mesh.vertices.capacity()*sizeof(TriangleVertexRecord)
+                +brush.mesh.triangles.capacity()*sizeof(TriangleRecord)+brush.edgeGroups.capacity()*sizeof(PreparedBrushEdgeGroup);
+            for (const auto& group:brush.edgeGroups) bytes+=group.surfaceRefs.capacity()*sizeof(BrushTriangleEdge)
+                +group.triangleEdges.capacity()*sizeof(std::uint32_t)+group.connections.capacity()*sizeof(BrushTriangleEdge);
+        }
+        if (bytes<=cache->gapBudget) {
+            if (bytes>cache->gapBudget-cache->gapBytes) {cache->gapComponents.clear();cache->gapBytes=0;}
+            cache->gapComponents.emplace(id,ConvexPreparationCache::GapEntry{std::move(key),std::move(repaired.brushes),repaired.splitCount,bytes});
+            cache->gapBytes+=bytes;
+        }
+    }
+    for (auto it=cache->gapComponents.begin();it!=cache->gapComponents.end();) {
+        if (!active.count(it->first)) {cache->gapBytes-=it->second.bytes;it=cache->gapComponents.erase(it);}
+        else ++it;
+    }
+    return result;
+}
+
 }

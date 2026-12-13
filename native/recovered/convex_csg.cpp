@@ -1,6 +1,7 @@
 #include "realtimecsg/recovered_convex_csg.h"
 
 #include <cmath>
+#include <algorithm>
 #include <stdexcept>
 
 namespace realtimecsg::recovered {
@@ -16,6 +17,17 @@ bool closePlane(float x, float y, float z, float distance) {
 CategoryIndex clipFragment(BrushMemoryView& memory, const SurfaceView& surfaces,
                           int polygon, const ConvexBrushView& clipper,
                           std::uint16_t outsideState) {
+    // Reject a whole fragment before splitting against earlier planes. Otherwise
+    // a disjoint brush can create hundreds of temporary fragments, only for a
+    // later plane to classify all of them as outside. Use the same coplanarity
+    // and alignment rules as the clipping pass to retain its tolerances.
+    const auto& sourcePlane = surfaces.planes[memory.polygons[polygon].surfaceIndex];
+    for (int p = 0; p < clipper.planeCount; ++p) {
+        const auto& plane = clipper.planes[p];
+        if (coplanarRelation(sourcePlane, plane) == PlaneRelation::Separate
+            && alignment(memory.view(), surfaces, polygon, plane) == PolygonSplitResult::CompletelyOutside)
+            return CategoryIndex::Outside;
+    }
     CategoryIndex category = CategoryIndex::Inside;
     for (int p = 0; p < clipper.planeCount; ++p) {
         const auto& plane = clipper.planes[p];
@@ -138,25 +150,48 @@ std::int32_t removeOppositeCoincidentFragments(const CategorizedBrushView* brush
     for (int b = 0; b < count; ++b)
         if (!brushes[b].memory || !brushes[b].surfaces || !brushes[b].surfaces->planes)
             throw std::invalid_argument("Missing categorized mesh or planes");
+    struct Candidate { float distance;int brush,polygon; };
+    std::vector<Candidate> byDistance;
+    for (int b=0;b<count;++b) {
+        for (int p=0;p<brushes[b].memory->polygonCount;++p) {
+            if (brushes[b].memory->polygons[p].categorizationState==1) continue;
+            const float distance=orientedPlane(brushes[b],p).distance;
+            if (std::isfinite(distance)) byDistance.push_back({distance,b,p});
+        }
+    }
+    std::sort(byDistance.begin(),byDistance.end(),[](const Candidate& a,const Candidate& b) {
+        if (a.distance!=b.distance) return a.distance<b.distance;
+        return a.brush<b.brush || (a.brush==b.brush && a.polygon<b.polygon);
+    });
+    std::vector<std::pair<int,int>> candidates;
     int removed = 0;
     for (int a = 0; a < count; ++a) {
         for (int p = 0; p < brushes[a].memory->polygonCount; ++p) {
             auto& first = brushes[a].memory->polygons[p];
             if (first.categorizationState == 1) continue;
-            bool matched = false;
-            for (int b = a+1; b < count && !matched; ++b) {
-                for (int q = 0; q < brushes[b].memory->polygonCount; ++q) {
-                    auto& second = brushes[b].memory->polygons[q];
-                    if (second.categorizationState == 1) continue;
-                    if (coplanarRelation(orientedPlane(brushes[a],p),orientedPlane(brushes[b],q))
-                            != PlaneRelation::OppositeAligned) continue;
-                    if (!containsPolygon(brushes[a],p,brushes[b],q)
-                        || !containsPolygon(brushes[b],q,brushes[a],p)) continue;
-                    first.categorizationState = second.categorizationState = 1;
-                    removed += 2;
-                    matched = true;
-                    break;
-                }
+            const auto plane=orientedPlane(brushes[a],p);
+            // Query one scene-wide plane index instead of searching every
+            // brush separately for every face. Keep the old (brush,polygon)
+            // order: equal-footprint contact cleanup has stable tie breaking.
+            const double center=-double(plane.distance),margin=double(distanceTolerance)*1.0001;
+            const auto begin=std::lower_bound(byDistance.begin(),byDistance.end(),center-margin,
+                [](const Candidate& item,double value){return double(item.distance)<value;});
+            const auto end=std::upper_bound(begin,byDistance.end(),center+margin,
+                [](double value,const Candidate& item){return value<double(item.distance);});
+            candidates.clear();
+            for (auto it=begin;it!=end;++it) if (it->brush>a)
+                candidates.push_back({it->brush,it->polygon});
+            if (begin!=end && begin->distance!=(end-1)->distance)
+                std::sort(candidates.begin(),candidates.end());
+            for (const auto& candidate:candidates) {
+                const int b=candidate.first,q=candidate.second;
+                auto& second=brushes[b].memory->polygons[q];
+                if (second.categorizationState==1) continue;
+                if (coplanarRelation(plane,orientedPlane(brushes[b],q))!=PlaneRelation::OppositeAligned) continue;
+                if (!containsPolygon(brushes[a],p,brushes[b],q)
+                    || !containsPolygon(brushes[b],q,brushes[a],p)) continue;
+                first.categorizationState=second.categorizationState=1;
+                removed+=2;break;
             }
         }
     }

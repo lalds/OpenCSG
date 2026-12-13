@@ -76,6 +76,21 @@ namespace RealtimeCSG
 			}
 		}
 
+        // ExitGUI throws, so all commit and cleanup work belongs in this method
+        // and must finish before the caller leaves the GUI event.
+        internal static void PerformDrop(SceneView sceneView)
+        {
+            currentDragTool.DragPerform(sceneView);
+            currentDragTool.Reset();
+            currentDragTool = null;
+            currentDragToolActive = false;
+            currentTransformInInspector = null;
+            IsDraggingObjectInScene = false;
+            InternalCSGModelManager.IgnoreMaterials = false;
+            draggingInScene = false;
+            InternalCSGModelManager.UpdateMeshes();
+        }
+
 		internal static void OnHandleDragAndDrop(SceneView sceneView, Transform transformInInspector = null, Rect? selectionRect = null)
 		{
 			switch (Event.current.type)
@@ -130,12 +145,14 @@ namespace RealtimeCSG
 						DragAndDrop.visualMode = DragAndDropVisualMode.Generic;
 						if (currentDragToolActive)
 						{
-							currentDragTool.DragPerform(sceneView);
-							currentDragTool.Reset();
+							PerformDrop(sceneView);
 							Event.current.Use();
 							GUIUtility.ExitGUI();
 						}
 						currentDragTool = null;
+						currentDragToolActive = false;
+						IsDraggingObjectInScene = false;
+						InternalCSGModelManager.IgnoreMaterials = false;
 						currentTransformInInspector = null;
 						draggingInScene = false;
 					}
@@ -150,6 +167,8 @@ namespace RealtimeCSG
 						currentDragTool.DragExited(sceneView);
 						Event.current.Use();
 						IsDraggingObjectInScene = false;
+						currentDragToolActive = false;
+						InternalCSGModelManager.IgnoreMaterials = false;
 						currentDragTool = null;
 						currentTransformInInspector = null;
 						draggingInScene = false;

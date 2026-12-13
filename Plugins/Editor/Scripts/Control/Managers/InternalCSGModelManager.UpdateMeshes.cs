@@ -193,8 +193,32 @@ namespace RealtimeCSG
 		#endregion
 
 		#region UpdateRemoteMeshes
+        static int interactiveUpdateDepth;
+        static bool deferredInteractiveChanges;
+        internal struct InteractiveUpdateScope : IDisposable
+        {
+            bool active;
+            internal InteractiveUpdateScope(bool begin) { active = begin; if (active) ++interactiveUpdateDepth; }
+            public void Dispose() { if (active) { active = false; --interactiveUpdateDepth; } }
+        }
+        internal static InteractiveUpdateScope BeginInteractiveChanges()
+        {
+            return new InteractiveUpdateScope(true);
+        }
+        static bool DeferMeshUpdateDuringInput() { return interactiveUpdateDepth != 0; }
+        internal static void FlushInteractiveChanges()
+        {
+            if (deferredInteractiveChanges && !DeferMeshUpdateDuringInput())
+                CheckForChanges();
+        }
+
 		public static void UpdateRemoteMeshes()
 		{
+			if (DeferMeshUpdateDuringInput())
+			{
+				deferredInteractiveChanges = true;
+				return;
+			}
 			if (External != null &&
 				External.UpdateAllModelMeshes != null)
 				External.UpdateAllModelMeshes();
@@ -424,6 +448,23 @@ namespace RealtimeCSG
 			if (inUpdateMeshes)
 				return false;
 
+			// Mouse events publish the latest source changes. Build once from the
+			// editor update instead of rebuilding every intermediate drag event.
+			// MouseUp, commits and explicit forced updates remain synchronous.
+			if (!forceUpdate && !forcedUpdateRequired && DeferMeshUpdateDuringInput())
+			{
+				deferredInteractiveChanges = true;
+				return false;
+			}
+			if (DeferMeshUpdateDuringInput() || deferredInteractiveChanges)
+			{
+				// An explicit forced update must also flush deferred source transforms.
+				// Suppress only the nested mesh publication while synchronizing them.
+				inUpdateMeshes = true;
+				try { CheckForChanges(forceHierarchyUpdate: true); }
+				finally { inUpdateMeshes = false; }
+			}
+
 			MeshInstanceManager.Update();
 			
 			var unityMeshUpdates		= 0.0;
@@ -465,7 +506,19 @@ namespace RealtimeCSG
 				}
 
 				// update the model meshes
-				if (!External.UpdateAllModelMeshes())
+				var startNativeUpdate = EditorApplication.timeSinceStartup;
+				bool nativeUpdated;
+				UnityEngine.Profiling.Profiler.BeginSample("RealtimeCSG.NativeBuild");
+				try
+				{
+					nativeUpdated = External.UpdateAllModelMeshes();
+				}
+				finally
+				{
+					UnityEngine.Profiling.Profiler.EndSample();
+				}
+				var nativeUpdateTime = EditorApplication.timeSinceStartup - startNativeUpdate;
+				if (!nativeUpdated)
 					return false; // nothing to do
                 
                 MeshGeneration++;
@@ -573,10 +626,12 @@ namespace RealtimeCSG
 				if (text != null)
 				{
 					text.AppendFormat(System.Globalization.CultureInfo.InvariantCulture,
-										"All mesh generation {0:F} ms " +
-										"+ retrieving {1:F} ms " +
-										"+ Unity mesh updates {2:F} ms " +
-										"+ overhead {3:F} ms. ",
+										"Native CSG {0:F} ms " +
+										"+ descriptions {1:F} ms " +
+										"+ retrieving {2:F} ms " +
+										"+ Unity mesh updates {3:F} ms " +
+										"+ overhead {4:F} ms. ",
+										nativeUpdateTime * 1000,
 										getMeshDescriptionTime * 1000, 
 										getModelMeshesTime * 1000, 
 										updateMeshTime * 1000,
